@@ -78,7 +78,7 @@ stub_api() {
 load_loop() {
   export TART="$T_DIR/bin/tart"
   export LOG_DIR="$T_DIR/logs"
-  export RETRY_SECONDS=0 BACKOFF_SECONDS=300 FAILED_FAST_SECONDS=60 CHECK_SECONDS=0 BOOT_TRIES=3 BOOT_WAIT=0
+  export RETRY_SECONDS=0 BACKOFF_SECONDS=${TEST_BACKOFF:-300} FAILED_FAST_SECONDS=60 CHECK_SECONDS=0 BOOT_TRIES=3 BOOT_WAIT=0
   # shellcheck source=runner-loop.sh
   source "$root/runner-loop.sh"
   sleep() {
@@ -112,6 +112,9 @@ run_test() {
     failures="$failures $name"
     echo "FAIL $name"
     sed 's/^/     /' "$T_DIR/out.log"
+    for f in loop.out tart.log api.log sleep.log; do
+      [ -s "$T_DIR/$f" ] && { echo "     -- $f"; tail -n 15 "$T_DIR/$f" | sed 's/^/     /'; }
+    done
   fi
 }
 
@@ -306,7 +309,10 @@ test_run_one_job_keeps_a_busy_runner() {
   reply GET "orgs/raumlabs/actions/runners/9" <<<'{"id": 9, "busy": true}'
   export TART_RUNNER_SECONDS=2 REAL_SLEEP=1
   IDLE_LIMIT_SECONDS=1 CHECK_SECONDS=1
-  run_one_job || fail "run_one_job returned $?"
+  started=$(date +%s)
+  run_one_job >"$T_DIR/loop.out" || fail "run_one_job returned $?"
+  [ $(($(date +%s) - started)) -lt 10 ] || fail "took $(($(date +%s) - started)) s for a 2 s job"
+  contains "$T_DIR/loop.out" "is done (runner exit 0)"
   [ "$(grep -c 'GET orgs/raumlabs/actions/runners/9' "$T_DIR/api.log")" -ge 1 ] || fail "never asked whether it was busy"
 }
 
