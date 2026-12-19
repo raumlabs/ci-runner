@@ -3,6 +3,7 @@
 # The runner image and the Cirrus image stay; `tart delete raum-runner` and `tart prune` remove them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=settings.sh
 source "$here/settings.sh"
 
 domain="gui/$(id -u)"

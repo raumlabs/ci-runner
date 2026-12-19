@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034 # the other scripts use these
 # Settings shared by the scripts here. Sourced, not run.
 
 ORG=raumlabs

@@ -1,0 +1,43 @@
+# Runs one job on the raum-mac runner itself and checks what a job gets: a fresh macOS 27 VM with
+# Xcode 27.2, the tools the iOS workflows use, nothing from the host Mac or an earlier job, and
+# GitHub within reach. Run it after ./prepare-image.sh or a change to the scripts:
+#   gh workflow run runner-check.yml -R raumlabs/ci-runner
+name: Runner check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: [self-hosted, raum-mac]
+    timeout-minutes: 15
+    steps:
+      - name: macOS 27 and Xcode 27.2
+        run: |
+          sw_vers
+          xcodebuild -version
+          test -d /Applications/Xcode_27.2.app
+          xcrun simctl list runtimes | grep -E 'iOS 27\.2'
+          xcrun metal --version
+      - name: Tools the iOS workflows use
+        run: |
+          for tool in brew node gh jq git curl unzip shasum security; do
+            printf '%-8s %s\n' "$tool" "$(command -v "$tool")"
+          done
+          test "$(git config --global http.lowSpeedTime)" = 60
+      - name: Nothing from the host Mac or an earlier job
+        run: |
+          echo "user: $(whoami), home: $HOME"
+          ls /Users
+          test ! -e /Users/eric
+          ls -a ~/actions-runner/_work
+          left=$(ls ~/actions-runner/_work | grep -v -x -E '_actions|_temp|_tool|_PipelineMapping|ci-runner' || true)
+          test -z "$left" || { echo "left from an earlier job: $left"; exit 1; }
+      - name: GitHub within reach
+        run: |
+          curl -fsS -o /dev/null -w 'api.github.com %{http_code} in %{time_total} s\n' https://api.github.com
+          curl -fsSL -o /dev/null -w 'codeload %{size_download} bytes at %{speed_download} B/s\n' \
+            https://codeload.github.com/actions/runner/tar.gz/refs/tags/v2.339.1

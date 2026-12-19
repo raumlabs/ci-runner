@@ -1,0 +1,364 @@
+#!/bin/bash
+# Tests for the scripts in this repo. They start no VM and call no GitHub: tart, the GitHub API,
+# security, curl and launchctl are stand-ins that write down what they were asked, so each test can
+# check what the scripts did. Runs on macOS's /bin/bash (3.2) and on Linux.
+#
+#   tests/run.sh            every test, then shellcheck if it is installed
+#   tests/run.sh job_waiting   only the tests whose name contains "job_waiting"
+# The tests read and set the variables runner-loop.sh and settings.sh define.
+# shellcheck disable=SC2034,SC2154
+set -uo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/ci-runner-tests.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+only=${1:-}
+passed=0
+failed=0
+failures=""
+
+# --- stand-ins ------------------------------------------------------------------------------------
+
+# tart: writes each call to $T_DIR/tart.log. TART_VMS is what `tart list` shows; TART_CLONE_EXIT,
+# TART_BOOT_EXIT (the `exec <vm> true` that waits for the VM) and TART_RUNNER_EXIT (the runner's
+# `exec -i`) set exit codes; TART_RUNNER_SECONDS keeps the runner going that long.
+cat >"$work/tart" <<'EOF'
+#!/bin/bash
+echo "$*" >>"$T_DIR/tart.log"
+case "$1" in
+  list) for v in ${TART_VMS:-}; do echo "$v"; done ;;
+  clone) exit "${TART_CLONE_EXIT:-0}" ;;
+  exec)
+    if [ "$2" = -i ]; then
+      cat >"$T_DIR/jit.txt"
+      i=0
+      while [ "$i" -lt "$((${TART_RUNNER_SECONDS:-0} * 10))" ]; do sleep 0.1; i=$((i + 1)); done
+      exit "${TART_RUNNER_EXIT:-0}"
+    fi
+    exit "${TART_BOOT_EXIT:-0}" ;;
+esac
+exit 0
+EOF
+
+cat >"$work/launchctl" <<'EOF'
+#!/bin/bash
+echo "$*" >>"$T_DIR/launchctl.log"
+EOF
+
+# security prints SECURITY_TOKEN, or fails when it is empty. curl writes its arguments and its
+# standard input to files and prints {}.
+cat >"$work/security" <<'EOF'
+#!/bin/bash
+[ -n "${SECURITY_TOKEN:-}" ] || exit 44
+echo "$SECURITY_TOKEN"
+EOF
+cat >"$work/curl" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$@" >"$T_DIR/curl.args"
+cat >"$T_DIR/curl.stdin"
+echo '{}'
+EOF
+chmod +x "$work/tart" "$work/launchctl" "$work/security" "$work/curl"
+
+# The GitHub API, for tests of runner-loop.sh: `reply METHOD PATH <<<JSON` sets the answer to one
+# call; a call without one fails, except DELETE. Every call is written to $T_DIR/api.log.
+api_key() { printf '%s_%s' "$1" "$2" | tr '/?&=,' '_____'; }
+reply() { cat >"$T_DIR/api/$(api_key "$1" "$2")"; }
+stub_api() {
+  api() {
+    echo "$1 $2" >>"$T_DIR/api.log"
+    local f
+    f="$T_DIR/api/$(api_key "$1" "$2")"
+    if [ -f "$f" ]; then cat "$f"; return 0; fi
+    [ "$1" = DELETE ]
+  }
+}
+
+# A fresh directory with the stand-ins on PATH, and runner-loop.sh's functions loaded with short
+# waits. `sleep` is written down rather than waited, unless REAL_SLEEP is set.
+load_loop() {
+  export TART="$T_DIR/bin/tart"
+  export LOG_DIR="$T_DIR/logs"
+  export RETRY_SECONDS=0 BACKOFF_SECONDS=300 FAILED_FAST_SECONDS=60 CHECK_SECONDS=0 BOOT_TRIES=3 BOOT_WAIT=0
+  # shellcheck source=runner-loop.sh
+  source "$root/runner-loop.sh"
+  sleep() {
+    [ "$1" = 0 ] || echo "sleep $1" >>"$T_DIR/sleep.log"
+    if [ -n "${REAL_SLEEP:-}" ]; then command sleep "$1"; fi
+    return 0
+  }
+  stub_api
+  init_slot 1
+}
+
+# --- checks ---------------------------------------------------------------------------------------
+
+fail() { echo "    $*" >&2; return 1; }
+contains() { grep -qF -- "$2" "$1" 2>/dev/null || fail "$1 lacks: $2"; }
+lacks() { ! grep -qF -- "$2" "$1" 2>/dev/null || fail "$1 has: $2"; }
+equals() { [ "$1" = "$2" ] || fail "expected [$2], got [$1]"; }
+
+run_test() {
+  local name=$1
+  case "$name" in *"$only"*) ;; *) return 0 ;; esac
+  export T_DIR="$work/$name"
+  mkdir -p "$T_DIR/bin" "$T_DIR/api" "$T_DIR/logs" "$T_DIR/home"
+  cp "$work/tart" "$work/launchctl" "$work/security" "$work/curl" "$T_DIR/bin/"
+  touch "$T_DIR/tart.log" "$T_DIR/api.log" "$T_DIR/sleep.log" "$T_DIR/launchctl.log"
+  if (PATH="$T_DIR/bin:$PATH" "$name") >"$T_DIR/out.log" 2>&1; then
+    passed=$((passed + 1))
+    echo "ok   $name"
+  else
+    failed=$((failed + 1))
+    failures="$failures $name"
+    echo "FAIL $name"
+    sed 's/^/     /' "$T_DIR/out.log"
+  fi
+}
+
+# --- runner-loop.sh -------------------------------------------------------------------------------
+
+test_label_is_the_first_label_that_is_not_githubs() {
+  load_loop
+  equals "$label" raum-mac
+  equals "$prefix" raum-mac-1-
+}
+
+test_api_keeps_the_token_out_of_the_process_list() {
+  load_loop
+  unset -f api
+  # shellcheck source=runner-loop.sh
+  source "$root/runner-loop.sh"
+  SECURITY_TOKEN=tok-secret-123 api GET "orgs/raumlabs/actions/runners" >/dev/null
+  lacks "$T_DIR/curl.args" tok-secret-123
+  contains "$T_DIR/curl.stdin" 'header = "Authorization: Bearer tok-secret-123"'
+  contains "$T_DIR/curl.args" https://api.github.com/orgs/raumlabs/actions/runners
+}
+
+test_api_without_a_token_fails_and_says_so() {
+  load_loop
+  unset -f api
+  # shellcheck source=runner-loop.sh
+  source "$root/runner-loop.sh"
+  if SECURITY_TOKEN="" api GET x >"$T_DIR/api.out" 2>&1; then fail "api succeeded"; fi
+  contains "$T_DIR/api.out" "no token in the keychain"
+  [ ! -e "$T_DIR/curl.args" ] || fail "curl was called"
+}
+
+test_refresh_repos_takes_private_repos_that_have_a_workflow() {
+  load_loop
+  reply GET "orgs/raumlabs/repos?type=private&per_page=100&page=1" <<<'[
+    {"name": "app", "archived": false}, {"name": "notes", "archived": false},
+    {"name": "old", "archived": true}]'
+  reply GET "repos/raumlabs/app/actions/workflows?per_page=1" <<<'{"total_count": 3}'
+  reply GET "repos/raumlabs/notes/actions/workflows?per_page=1" <<<'{"total_count": 0}'
+  refresh_repos || fail "refresh_repos failed"
+  equals "$repos" app
+  equals "$interval" 20
+  lacks "$T_DIR/api.log" "repos/raumlabs/old/"
+}
+
+test_refresh_repos_looks_less_often_when_there_are_many_repos() {
+  load_loop
+  REPOS=$(for i in $(seq 1 40); do printf 'r%s ' "$i"; done)
+  refresh_repos || fail "refresh_repos failed"
+  # 40 repos x 2 calls x 3,600 s / 2,500 calls an hour = 115.2 s
+  equals "$interval" 116
+}
+
+test_refresh_repos_keeps_the_last_list_when_github_fails() {
+  load_loop
+  repos="app web"
+  repos_at=0
+  if refresh_repos; then fail "refresh_repos succeeded"; fi
+  equals "$repos" "app web"
+}
+
+test_refresh_repos_asks_again_only_after_the_refresh_time() {
+  load_loop
+  repos="app"
+  repos_at=$(date +%s)
+  refresh_repos || fail "refresh_repos failed"
+  [ ! -s "$T_DIR/api.log" ] || fail "asked GitHub: $(cat "$T_DIR/api.log")"
+}
+
+no_runs() { reply GET "repos/raumlabs/app/actions/runs?status=$1&per_page=20&exclude_pull_requests=true" <<<'{"workflow_runs": []}'; }
+one_run() { reply GET "repos/raumlabs/app/actions/runs?status=$1&per_page=20&exclude_pull_requests=true" <<<"{\"workflow_runs\": [{\"id\": $2}]}"; }
+jobs_of() { reply GET "repos/raumlabs/app/actions/runs/$1/jobs?filter=latest&per_page=100"; }
+
+test_job_waiting_sees_a_queued_job_for_raum_mac() {
+  load_loop
+  repos=app
+  one_run queued 11
+  no_runs in_progress
+  jobs_of 11 <<<'{"jobs": [{"status": "queued", "labels": ["self-hosted", "raum-mac"]}]}'
+  job_waiting || fail "no job seen"
+}
+
+test_job_waiting_sees_a_waiting_job_in_a_run_already_in_progress() {
+  load_loop
+  repos=app
+  no_runs queued
+  one_run in_progress 12
+  jobs_of 12 <<<'{"jobs": [{"status": "completed", "labels": ["ubuntu-latest"]},
+                            {"status": "queued", "labels": ["self-hosted", "raum-mac"]}]}'
+  job_waiting || fail "no job seen"
+}
+
+test_job_waiting_ignores_jobs_for_other_runners() {
+  load_loop
+  repos=app
+  one_run queued 13
+  no_runs in_progress
+  jobs_of 13 <<<'{"jobs": [{"status": "queued", "labels": ["ubuntu-latest"]},
+                            {"status": "queued", "labels": ["xcode-27"]}]}'
+  if job_waiting; then fail "saw a job"; fi
+}
+
+test_job_waiting_ignores_a_raum_mac_job_that_already_runs() {
+  load_loop
+  repos=app
+  no_runs queued
+  one_run in_progress 14
+  jobs_of 14 <<<'{"jobs": [{"status": "in_progress", "labels": ["self-hosted", "raum-mac"]}]}'
+  if job_waiting; then fail "saw a job"; fi
+}
+
+test_clean_leftovers_removes_only_this_slots_vms_and_offline_runners() {
+  load_loop
+  export TART_VMS="raum-mac-1-20261219-120000 raum-mac-2-20261219-120000 raum-runner"
+  reply GET "orgs/raumlabs/actions/runners?per_page=100" <<<'{"runners": [
+    {"id": 5, "name": "raum-mac-1-a", "status": "offline"},
+    {"id": 6, "name": "raum-mac-1-b", "status": "online"},
+    {"id": 7, "name": "raum-mac-2-c", "status": "offline"}]}'
+  clean_leftovers
+  contains "$T_DIR/tart.log" "delete raum-mac-1-20261219-120000"
+  lacks "$T_DIR/tart.log" "delete raum-mac-2-"
+  lacks "$T_DIR/tart.log" "delete raum-runner"
+  contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/5"
+  lacks "$T_DIR/api.log" "runners/6"
+  lacks "$T_DIR/api.log" "runners/7"
+}
+
+jit_reply() {
+  reply POST "orgs/raumlabs/actions/runners/generate-jitconfig" <<<'{"runner": {"id": 9}, "encoded_jit_config": "JIT-CONFIG"}'
+}
+
+test_run_one_job_runs_the_runner_in_a_new_vm_and_deletes_it() {
+  load_loop
+  jit_reply
+  run_one_job || fail "run_one_job returned $?"
+  contains "$T_DIR/tart.log" "clone raum-runner raum-mac-1-"
+  contains "$T_DIR/tart.log" "run raum-mac-1-"
+  contains "$T_DIR/tart.log" "exec -i raum-mac-1-"
+  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+  equals "$(cat "$T_DIR/jit.txt")" JIT-CONFIG
+  contains "$T_DIR/api.log" "POST orgs/raumlabs/actions/runners/generate-jitconfig"
+  contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/9"
+  lacks "$T_DIR/sleep.log" "sleep 300"
+  equals "$vm" ""
+}
+
+test_run_one_job_waits_before_the_next_vm_when_the_runner_fails_at_once() {
+  load_loop
+  jit_reply
+  export TART_RUNNER_EXIT=126
+  if run_one_job; then fail "run_one_job succeeded"; fi
+  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+  contains "$T_DIR/sleep.log" "sleep 300"
+}
+
+test_run_one_job_gives_the_registration_back_when_clone_fails() {
+  load_loop
+  jit_reply
+  export TART_CLONE_EXIT=1
+  if run_one_job; then fail "run_one_job succeeded"; fi
+  contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/9"
+  lacks "$T_DIR/tart.log" "run raum-mac-1-"
+}
+
+test_run_one_job_deletes_a_vm_that_never_starts() {
+  load_loop
+  jit_reply
+  export TART_BOOT_EXIT=1
+  if run_one_job; then fail "run_one_job succeeded"; fi
+  equals "$(grep -c 'exec raum-mac-1-.* true' "$T_DIR/tart.log")" 3
+  lacks "$T_DIR/tart.log" "exec -i"
+  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+  contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/9"
+}
+
+test_run_one_job_removes_a_runner_that_gets_no_job() {
+  load_loop
+  jit_reply
+  reply GET "orgs/raumlabs/actions/runners/9" <<<'{"id": 9, "busy": false}'
+  export TART_RUNNER_SECONDS=20 REAL_SLEEP=1
+  IDLE_LIMIT_SECONDS=1 CHECK_SECONDS=1 FAILED_FAST_SECONDS=0
+  started=$(date +%s)
+  run_one_job >"$T_DIR/loop.out"
+  [ $(($(date +%s) - started)) -lt 10 ] || fail "waited for the runner to end by itself"
+  contains "$T_DIR/loop.out" "got no job in 1 s; removing it"
+  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+}
+
+test_run_one_job_keeps_a_busy_runner() {
+  load_loop
+  jit_reply
+  reply GET "orgs/raumlabs/actions/runners/9" <<<'{"id": 9, "busy": true}'
+  export TART_RUNNER_SECONDS=2 REAL_SLEEP=1
+  IDLE_LIMIT_SECONDS=1 CHECK_SECONDS=1
+  run_one_job || fail "run_one_job returned $?"
+  [ "$(grep -c 'GET orgs/raumlabs/actions/runners/9' "$T_DIR/api.log")" -ge 1 ] || fail "never asked whether it was busy"
+}
+
+# --- settings.sh, install.sh, uninstall.sh --------------------------------------------------------
+
+test_settings_refuses_a_missing_tart() {
+  if (TART=/nonexistent/tart; export TART; source "$root/settings.sh") 2>"$T_DIR/err"; then
+    fail "settings.sh accepted a missing tart"
+  fi
+  contains "$T_DIR/err" "tart not found"
+}
+
+test_install_writes_a_launch_agent_per_slot_and_starts_it() {
+  HOME="$T_DIR/home" TART="$T_DIR/bin/tart" bash "$root/install.sh" >/dev/null
+  plist="$T_DIR/home/Library/LaunchAgents/com.raumlabs.ci-runner.1.plist"
+  [ -f "$plist" ] || fail "no $plist"
+  contains "$plist" "<string>$root/runner-loop.sh</string>"
+  contains "$plist" "<key>KeepAlive</key><true/>"
+  contains "$plist" "<string>$T_DIR/home/Library/Logs/raumlabs-ci-runner/slot-1.log</string>"
+  contains "$T_DIR/launchctl.log" "bootstrap gui/$(id -u) $plist"
+  if command -v plutil >/dev/null; then plutil -lint "$plist" >/dev/null || fail "plist is not valid"; fi
+}
+
+test_uninstall_stops_the_slots_and_deletes_job_vms_but_not_the_image() {
+  HOME="$T_DIR/home" TART="$T_DIR/bin/tart" bash "$root/install.sh" >/dev/null
+  export TART_VMS="raum-mac-1-20261219-120000 raum-runner"
+  HOME="$T_DIR/home" TART="$T_DIR/bin/tart" bash "$root/uninstall.sh" >/dev/null
+  [ ! -e "$T_DIR/home/Library/LaunchAgents/com.raumlabs.ci-runner.1.plist" ] || fail "the plist is still there"
+  contains "$T_DIR/launchctl.log" "bootout gui/$(id -u)/com.raumlabs.ci-runner.1"
+  contains "$T_DIR/tart.log" "delete raum-mac-1-20261219-120000"
+  lacks "$T_DIR/tart.log" "delete raum-runner"
+}
+
+# --- run ------------------------------------------------------------------------------------------
+
+for t in $(compgen -A function | grep '^test_'); do run_test "$t"; done
+
+if [ -z "$only" ]; then
+  for f in "$root"/*.sh "$root"/tests/*.sh; do
+    if bash -n "$f"; then passed=$((passed + 1)); else failed=$((failed + 1)); failures="$failures syntax:$f"; fi
+  done
+  if command -v shellcheck >/dev/null; then
+    if (cd "$root" && shellcheck -x ./*.sh tests/*.sh); then
+      passed=$((passed + 1)); echo "ok   shellcheck"
+    else
+      failed=$((failed + 1)); failures="$failures shellcheck"; echo "FAIL shellcheck"
+    fi
+  else
+    echo "skip shellcheck (not installed)"
+  fi
+fi
+
+echo
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ] || { echo "failed:$failures"; exit 1; }

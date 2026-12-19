@@ -3,6 +3,7 @@
 # stops. Run it again after changing settings.sh.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=settings.sh
 source "$here/settings.sh"
 
 mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents"
