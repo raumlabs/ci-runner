@@ -15,7 +15,7 @@
 ## 작업이 시작하지 않아요
 
 1. 메뉴의 CI 러너 칸과 슬롯 로그 마지막 줄을 봐요.
-   - `no token in the keychain`: 토큰이 키체인에 없어요. 메뉴의 "GitHub 토큰 붙여넣기"(README 처음 설치 3번).
+   - `no token in the keychain`: 토큰이 키체인에 없어요. 메뉴의 "GitHub 토큰 붙여넣기"(README의 [Connect to GitHub](../README.md#connect-to-github) 3번).
    - `could not list the repos of raumlabs`: 토큰이 만료됐거나 Revoke됐거나, 네트워크가 끊겼어요.
    - `looking in N repos`가 있고 그 뒤로 아무것도 없으면: 기다리는 작업을 못 본 거예요. 작업의 `runs-on`이 `[self-hosted, raum-mac]`인지, 레포가 비공개인지 봐요.
 2. Mac이 잠들었거나 앱이 꺼져 있으면 `~/Applications/ci-runner.app`을 열어요. 로그인할 때 열기가 켜져 있으면 로그인하면서 열려요.

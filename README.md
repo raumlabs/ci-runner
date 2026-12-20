@@ -1,120 +1,262 @@
 # ci-runner
 
-GitHub Actions의 macOS 작업을 내 Mac 안 VM에서 돌리는 self-hosted 러너예요. 메뉴 막대 앱 `ci-runner`가 설치부터 러너 관리까지 맡아요. GitHub 조직이나 개인 계정 어느 쪽에든 연결해 쓸 수 있어요.
+Run your GitHub Actions macOS jobs on your own Mac. Each job gets a fresh macOS virtual machine, and the VM is deleted when the job ends.
 
-- 작업마다 새 macOS 27 VM(Xcode 27.2)을 띄우고, 작업이 끝나면 지워요.
-- 작업은 앞선 작업이 남긴 것도, 이 Mac의 파일·키체인도 보지 못해요.
-- GitHub macOS 러너 요금이 들지 않아요. self-hosted 러너는 지금 GitHub 요금이 없어요.
-- 받기: 공개 레포 [raumlabs/ci-runner-releases](https://github.com/raumlabs/ci-runner-releases/releases)의 `ci-runner-<버전>.zip`을 풀어 `ci-runner.app`을 응용 프로그램 폴더에 넣어요. Apple 공증을 받은 앱이에요. 코드는 이 비공개 레포에 있고, 공개 레포에는 배포 파일만 올려요.
-- 업데이트: 앱이 6시간마다 새 버전을 보고, 받아서 서명을 확인한 뒤 도는 작업이 없을 때 스스로 바꿔요. 설정 › 일반 › 업데이트에서 끄거나 바로 확인할 수 있어요.
+ci-runner is a menu bar app for Apple silicon Macs. It downloads a macOS image with Xcode and watches your repositories. When a job is waiting, it registers a one-time runner, starts a VM for that job, and removes the VM afterwards. GitHub doesn't charge for self-hosted runners, so these jobs no longer use paid macOS minutes.
 
-자세한 내용:
+- **A clean machine every time.** A job can't see what an earlier job left behind, or the files and keychain of the Mac it runs on.
+- **No setup per repository.** Connect an organization or a personal account once. Every private repository with a workflow can use the runner, including new ones.
+- **The Mac works only when there's a job.** A VM starts only when a job is waiting for one. A busy Mac (short on memory or CPU, and optionally on battery or in use) skips jobs so another Mac can take them.
+- **Several Macs can share the queue.** Run the app on more than one Mac with the same account and label, and they split the jobs.
+- **It updates itself.** The app checks for new releases, verifies the signature, and installs between jobs.
 
-- [돌아가는 방식](docs/how-it-works.md): VM을 언제 켜는지, 왜 20초마다 GitHub에 묻는지, 다른 방식과의 차이
-- [정한 것과 실측](docs/decisions.md): 방식 비교, 속도 실측, 옮긴 작업과 남긴 작업
-- [문제 해결](docs/troubleshooting.md): 로그 보는 법, 겪은 문제와 고친 방법
+## Contents
 
-## 워크플로에서 쓰기
+- [Requirements](#requirements)
+- [Install](#install)
+- [Connect to GitHub](#connect-to-github)
+- [Use it in a workflow](#use-it-in-a-workflow)
+- [How it works](#how-it-works)
+- [Sharing jobs between Macs](#sharing-jobs-between-macs)
+- [The app](#the-app)
+- [Updates](#updates)
+- [Security](#security)
+- [Configuration](#configuration)
+- [Troubleshooting](#troubleshooting)
+- [Development](#development)
 
-작업의 `runs-on`을 이렇게 바꾸면 이 러너에서 돌아요. 라벨은 설정 › CI 러너 › 워크플로 라벨에서 정하고, 기본은 `ci-runner`예요(raumlabs는 `raum-mac`).
+## Requirements
 
-```yaml
-runs-on: [self-hosted, ci-runner]
+- A Mac with Apple silicon, running macOS 14 or later. ci-runner is developed and tested on macOS 27.
+- 120 GB of free disk space. The base image is a 77 GB download.
+- Enough free memory for one VM: 16 GB by default, adjustable in the settings.
+- A GitHub organization or personal account with private repositories.
+
+## Install
+
+1. Download `ci-runner-<version>.zip` from [the releases page](https://github.com/raumlabs/ci-runner-releases/releases), unzip it, and move `ci-runner.app` to your Applications folder. The app is signed with a Developer ID and notarized by Apple.
+2. Open it. A cat appears in the menu bar.
+3. The app downloads the base image, Cirrus Labs' macOS 27 with Xcode 27.2, and builds the runner image from it. The menu shows the progress. The download can take a few hours, and resumes where it stopped if it's interrupted. The app won't start if less than 120 GB of disk space is free.
+
+Nothing else needs installing. The app starts and deletes VMs itself with `civm`, a small tool inside it built on Apple's Virtualization framework.
+
+To build from source instead, you need Xcode with Swift 6:
+
+```sh
+git clone https://github.com/raumlabs/ci-runner.git
+cd ci-runner/app
+./build.sh
 ```
 
-- 연결한 계정이나 조직의 비공개 레포면 어디서나 쓸 수 있어요. 새 레포도 따로 등록할 필요가 없어요.
-- 공개 레포에서는 쓰지 않아요. 외부 사람이 연 PR의 코드가 이 Mac에서 돌 수 있어서예요. 조직이면 러너 그룹 설정에서도 막아 둬요.
-- 이 Mac이 꺼져 있으면 작업은 기다리고, 24시간이 지나면 실패해요. 급하면 `runs-on`을 GitHub 러너(`macos-15` 등)로 바꿔요.
-- VM에 있는 것: macOS 27.2, Xcode 27.2(`/Applications/Xcode_27.2.app`), iOS 27.2 시뮬레이터, Metal 툴체인, Homebrew, node, gh, jq, Python 3.15. xcodegen 같은 도구는 작업에서 설치해요. AppleScript로 Finder를 다루는 작업(DMG 창 꾸미기)도 돼요.
+`build.sh` runs the tests, builds the app, installs it in `~/Applications` and opens it. If the app is already running, it quits it first, which deletes any VMs left.
 
-raumlabs에서 이 러너를 쓰는 작업이에요(2026-12-20, 각 레포의 develop 기준).
+## Connect to GitHub
 
-| 레포 | 파일 | 작업 |
+1. Choose **Connect GitHub Account…** in the menu and enter an organization or user name. The app asks GitHub which kind of account it is.
+2. The app opens GitHub's page for a new fine-grained token and tells you what to pick:
+
+   | Setting | Organization | Personal account |
+   | --- | --- | --- |
+   | Resource owner | The organization | Your account |
+   | Repository access | All repositories | All repositories |
+   | Repository permissions | Actions: Read and write | Actions: Read and write<br>Administration: Read and write |
+   | Organization permissions | Self-hosted runners: Read and write | |
+
+   A personal account needs Administration because each runner is registered on the repository whose job it takes. Write access to Actions is used only by **Try again** in the menu. The token can't read or push code.
+3. Copy the token and choose **Paste GitHub Token** in the menu. The app checks with GitHub that the token can manage runners for that account, saves it in your keychain, and clears the clipboard.
+4. For an organization, open the organization's Settings › Actions › Runner groups › Default. Check that repository access covers the repositories you want, and that public repositories are not allowed.
+
+When the menu shows **Waiting for jobs · N repos**, the runner is ready.
+
+## Use it in a workflow
+
+Point a job's `runs-on` at the runner's label:
+
+```yaml
+jobs:
+  build:
+    runs-on: [self-hosted, ci-runner]
+```
+
+The label is `ci-runner` unless you change it in Settings › CI Runner › Workflow Label.
+
+### What a job gets
+
+Each job runs in a new VM with 8 cores and 16 GB of memory (adjustable) and the user `admin`. The VM has:
+
+- macOS 27.2 and Xcode 27.2 at `/Applications/Xcode_27.2.app`
+- The iOS 27.2 simulator and the Metal toolchain
+- Homebrew, Node.js, GitHub CLI (`gh`), jq and Python 3.15
+- git set to drop and retry a connection that stalls for 60 seconds
+
+Install anything else, such as xcodegen, in the job. AppleScript jobs that script the Finder, like laying out a DMG window, work too.
+
+### Secrets
+
+Repository, environment and organization secrets work as they do on GitHub-hosted runners. GitHub sends them to the job inside the VM, so there is nothing to set up on the Mac. The VM can't reach the Mac's keychain, so a job that signs code imports its certificate from a secret, for example into a temporary keychain, the same as on a GitHub-hosted runner.
+
+### Good to know
+
+- Public repositories are skipped. Anyone can open a pull request there, and its code would run on your Mac.
+- If no Mac is running the app, jobs wait. GitHub fails a job that waits for 24 hours. To move a job back to GitHub's machines, change `runs-on` to a GitHub label such as `macos-15`.
+
+## How it works
+
+The app runs one loop per slot (`runner-loop.sh`) and restarts it if it stops. Each slot does this:
+
+1. Checks that the Mac has room for a VM. If it doesn't, it rests and looks again in 20 seconds.
+2. Asks GitHub every 20 seconds whether a job is waiting for its label.
+3. Gets a one-time runner registration (a JIT config) from GitHub for that job.
+4. Clones a VM from the runner image and starts it. This takes about 15 seconds.
+5. Runs the GitHub Actions runner in the VM, which takes the one job and exits.
+6. Deletes the VM and goes back to step 1.
+
+A VM is started only when a job is waiting, instead of keeping one running, because a running macOS VM holds all of its memory on the Mac whether it's busy or not. GitHub can't notify a Mac behind a home or office network, so the app asks instead: two requests per repository every 20 seconds, which for five repositories is about 20% of GitHub's hourly API limit. With more repositories the app spaces out its checks to stay under half the limit.
+
+If a VM gets no job within 10 minutes (the job was cancelled, for example), it's deleted. If the runner fails within a minute, the slot waits 5 minutes before the next VM, so a broken image doesn't start VMs in a loop.
+
+## Sharing jobs between Macs
+
+Run the app on several Macs with the same account and label, and they share the jobs.
+
+- When a job is waiting, every Mac with a free slot starts a VM for it. GitHub gives the job to the runner that asks first.
+- The other Macs see that someone else took the job and back off at once. Before the VM starts, they hand back the registration. After that, they delete the VM within about 30 seconds.
+- With several jobs waiting, each free Mac takes one.
+
+Before starting a VM, a slot checks that the Mac has room. If it doesn't, the slot rests, another Mac takes the job, and the menu shows **Not taking jobs** with the reason. Settings › CI Runner › Take Jobs:
+
+| Setting | Default | The slot rests when |
 | --- | --- | --- |
-| typerail | `.github/workflows/ios.yml` | iOS 테스트·시뮬레이터 빌드 |
-| talely | `.github/workflows/release-ios.yml` | iPhone 빌드·서명·TestFlight 업로드 |
-| interviewmind | `.github/workflows/release-ios.yml` | iPhone 빌드·서명·업로드 |
-| interviewmind | `.github/workflows/release-desktop-dev.yml` | Mac 데스크톱 dev 빌드·서명·공증 (`desktop-v*-dev` 태그) |
-| interviewmind | `.github/workflows/release-desktop-mac.yml` | Mac 데스크톱 배포 |
-| pensiv | `.github/workflows/app-publish-mac@dev.yml`, `app-publish-mac@prod.yml` | Mac 데스크톱 빌드·서명·공증·배포 |
+| Only when this Mac has room (memory, CPU) | On | Free memory is less than the VM size plus 2 GB, or the 1-minute load average is 70% of the cores or more |
+| Only when plugged in | Off | The Mac is on battery |
+| Only when this Mac has been idle for 5 minutes | Off | The keyboard or mouse was used in the last 5 minutes |
 
-## 처음 설치
+## The app
 
-다른 Mac으로 옮길 때도 같은 순서예요.
+- **Menu:** the runner's state (waiting, the running job and its time, problems), the last failed job with **Try again**, the three most recent jobs, and This Mac (CPU, memory, disk, VMs, network, power). Choosing a job opens its run on GitHub.
+- **Try again:** reruns the failed job on GitHub. This needs Actions write access on the token. With a read-only token, the app says so and opens the run on GitHub.
+- **Settings › General:** language (system, 한국어, English, 日本語), Open at Login, notifications, updates.
+- **Settings › CI Runner:** turn the runner on or off, jobs at once (1 or 2, since macOS allows two macOS VMs at a time), VM size, Take Jobs, Prevent Sleep While Plugged In, GitHub account, token, workflow label, and rebuilding the runner image. Changes apply after the running job ends.
+- **Settings › Items:** which sections the menu shows.
+- **Status from other tools:** write a JSON file to `~/Library/Application Support/ci-runner/Status/<name>.json` and the menu shows it as a section. The format is `ProviderStatus` in `app/Sources/RunnerCore/Records.swift`.
 
-1. **앱 설치:** Releases의 zip을 받거나, `gh repo clone raumlabs/ci-runner` 후 `cd ci-runner/app && ./build.sh`로 빌드해 설치해요. 메뉴 막대에 고양이가 생겨요.
-2. **앱이 알아서 하는 것:**
-   - VM: 앱 안의 `civm`이 Apple 가상화 기능으로 VM을 복제하고 켜고 지워요. 따로 설치할 프로그램은 없어요.
-   - 러너 이미지: Cirrus 이미지를 ghcr.io에서 받아(약 77GB, 몇 시간 걸릴 수 있어요. 끊기면 받은 데서 이어 받아요) 러너와 이 Mac의 SSH 키를 넣은 `ci-runner` 이미지를 만들어요. 메뉴에 진행률이 보여요. 디스크가 120GB보다 적게 남았으면 시작하지 않아요.
-3. **GitHub 계정 연결:** 메뉴의 "GitHub 계정 연결…"에 조직이나 개인 계정 이름을 넣어요. 앱이 GitHub에 물어 어느 쪽인지 알아내요.
-4. **토큰 붙여넣기:** 앱이 GitHub의 새 토큰 페이지를 열면서 고를 것을 알려 줘요(Fine-grained token).
-   - Resource owner: 연결한 계정이나 조직
-   - Repository access: All repositories
-   - 조직: Repository permissions › Actions: Read and write, Organization permissions › Self-hosted runners: Read and write
-   - 개인 계정: Repository permissions › Actions: Read and write, Administration: Read and write(레포마다 러너를 등록해서요)
-   - Actions의 쓰기 권한은 메뉴의 "다시 시도"에만 쓰여요. 코드를 읽거나 푸시할 수는 없어요.
-   - 토큰을 복사하고 메뉴에서 "GitHub 토큰 붙여넣기"를 눌러요. 앱이 GitHub에 그 계정의 러너를 다룰 수 있는 토큰인지 물어본 뒤 키체인에 넣고, 클립보드를 비워요.
-5. **조직이면 러너 그룹 확인:** 조직 › Settings › Actions › Runner groups › Default가 Repository access "All repositories"(또는 쓸 레포), 공개 레포 허용 꺼짐인지 봐요.
-6. **확인:** 메뉴에 "대기 중 · 레포 N개"가 보이면 돼요.
+While the runner is on and the Mac is plugged in, the Mac doesn't sleep (`caffeinate -s`; turn it off with Prevent Sleep While Plugged In). On battery or with the lid closed it sleeps as usual, and jobs wait.
 
-옛 Mac에서는 메뉴의 "ci-runner 종료"로 끄고(남은 VM을 지우고 꺼져요), 앱을 지우고, 키체인에서 토큰을 지워요(키체인 접근 › `ci-runner`).
+## Updates
 
-앱 없이 스크립트만 쓸 수도 있어요. `settings.sh`에 `OWNER`(와 `OWNER_KIND`, `LABEL`)를 적고, `./prepare-image.sh`로 이미지를 만들고 `./install.sh`로 LaunchAgent를 띄워요. 앱을 켜면 앱이 이 LaunchAgent를 넘겨받아 지워요.
+About a minute after launch and every 6 hours after that, the app checks [raumlabs/ci-runner-releases](https://github.com/raumlabs/ci-runner-releases) for a newer version. You can also check from Settings › General › Updates › Check Now.
 
-## 메뉴 막대 앱
+A new version is installed only after all of these pass:
 
-- **다시 시도:** 실패한 작업을 GitHub에서 다시 돌려요. 토큰에 Actions 쓰기 권한(Read and write)이 있어야 해요. 읽기만 되는 토큰이면 앱이 그렇다고 알려 주고 GitHub 페이지를 열어 줘요.
+- The zip matches the SHA-256 that GitHub reports for the release file.
+- The app inside has the right bundle identifier and version.
+- It is signed with the expected Developer ID, including the `civm` tool inside it.
+- Gatekeeper accepts it as a notarized app.
 
-- **메뉴:** CI 러너(대기 중, 도는 작업과 걸린 시간, 문제), 실패한 작업(하루 안의 마지막 실패와 다시 시도), 최근 작업 3개, 이 Mac(CPU, 메모리, 디스크, VM, 네트워크, 전원). 작업을 누르면 GitHub의 실행이 열려요.
-- **설정:** 일반(언어: 시스템 설정, 한국어, English, 日本語, 로그인할 때 열기, 알림, 버전), CI 러너(러너 켜기, 동시에 돌릴 작업 1~2개, VM 크기, 잠자기 막기, GitHub 계정, 토큰, 워크플로 라벨, 이미지 다시 만들기), 항목(메뉴에 보일 항목).
-- **설정 바꾸기:** 크기나 작업 수를 바꾸면 도는 작업이 끝난 뒤 러너를 그 값으로 다시 띄워요.
-- **다른 프로그램의 상태:** `~/Library/Application Support/ci-runner/Status/<이름>.json`에 상태를 쓰면 메뉴에 칸이 생겨요. 형식은 `app/Sources/RunnerCore/Records.swift`의 `ProviderStatus`에 있어요.
-- **코드:** `app/`. `RunnerCore`는 메뉴 내용과 문구(`Strings.swift`, 언어별), `CIRunner`는 AppKit 앱, `VMKit`과 `civm`은 VM 도구예요. 아이콘 원본은 `app/Icon/`에 있어요(`make-icns.sh`로 `AppIcon.icns`를 만들어요).
+The app installs the update when no job is running and no image is being built, then reopens. If the install fails, the previous version is put back. Turn off **Install new versions automatically** to get a menu item for each update instead. The update log is `~/Library/Logs/ci-runner/update.log`.
 
-## 테스트
+## Security
 
-| 무엇 | 어떻게 | 언제 |
+- The token stays in your Mac's keychain. Don't put it in files, commits or chat. The scripts pass it to `curl` on standard input, so it never appears in the process list.
+- A VM never gets the token. It gets a runner registration that works for one job only.
+- Jobs get their own `GITHUB_TOKEN` from GitHub, as on any runner.
+- If you lose the Mac or think the token leaked, revoke the token on GitHub at once (for an organization: Settings › Personal access tokens › Active tokens). With the token, someone could register a runner of their own and receive your jobs, along with the secrets those jobs use.
+- Don't open the runner to public repositories.
+
+## Configuration
+
+The app sets most values from its settings. `settings.sh` holds the defaults and the values the app doesn't show:
+
+| Variable | Default | What it does |
 | --- | --- | --- |
-| 스크립트 테스트 | `tests/run.sh` | 스크립트를 바꿀 때마다. push와 PR마다 GitHub Linux 러너에서도 돌아요(`.github/workflows/test.yml`) |
-| 앱 테스트 | `cd app && swift test` | 앱을 바꿀 때마다. `./build.sh`도 먼저 돌려요. 메뉴 내용, 시간·크기 표기, 언어별 문구 |
-| 러너 확인 | `gh workflow run runner-check.yml -R raumlabs/ci-runner` | 이미지를 다시 만든 뒤, 서비스를 바꾼 뒤 |
+| `OWNER` | | The organization or user whose repositories' jobs this Mac runs |
+| `OWNER_KIND` | `org` | `org`, or `user` for a personal account |
+| `LABEL` | `ci-runner` | The label workflows ask for |
+| `CPU`, `MEMORY_MB` | `8`, `16384` | Each VM's cores and memory |
+| `SLOTS` | `1` | Jobs at once, 1 or 2 |
+| `KEEP_AWAKE` | `1` | Keep the Mac awake while plugged in |
+| `RESOURCE_CHECK`, `ONLY_ON_POWER`, `ONLY_WHEN_IDLE` | `1`, `0`, `0` | When a slot takes jobs (see [Sharing jobs between Macs](#sharing-jobs-between-macs)) |
+| `REPOS` | | Watch only these repositories. Empty means every private repository with a workflow |
+| `ALLOW_PUBLIC` | `0` | Set to `1` to include public repositories. Not recommended |
+| `POLL_SECONDS` | `20` | How often to ask GitHub for waiting jobs |
+| `BASE_IMAGE` | `ghcr.io/cirruslabs/macos-golden-gate-xcode:27.2` | The image the runner image is built from |
+| `RUNNER_VERSION`, `RUNNER_SHA256` | | The GitHub Actions runner put in the image |
 
-`tests/run.sh`는 VM을 띄우지 않고 GitHub도 부르지 않아요. civm, GitHub API, 키체인(`security`), curl, launchctl을 대역으로 바꿔 두고, 스크립트가 무엇을 했는지 확인해요. macOS 기본 bash(3.2)와 Linux bash에서 모두 돌아요. `tests/run.sh job_waiting`처럼 이름 일부를 주면 그 테스트만 돌아요.
+To change a value that isn't in the app, edit `settings.sh`, reinstall with `app/build.sh`, and rebuild the image from Settings › CI Runner if you changed the image or the runner version.
 
-- 기다리는 작업 찾기: `raum-mac` 작업만 보고, 진행 중인 실행 안의 대기 작업도 보고, 이미 도는 작업이나 다른 러너용 작업은 무시해요.
-- 레포 목록: 워크플로가 있는 비공개 레포만 고르고, 레포가 많으면 간격을 늘리고, GitHub가 안 될 때는 지난 목록을 써요.
-- 작업 하나: 새 VM에서 러너를 돌리고 지우기, 복제 실패·VM이 안 켜짐·작업을 못 받음·바로 실패할 때 정리하고 기다리기.
-- 남은 것 치우기: 이 슬롯의 VM과 꺼진 러너 등록만 지워요.
-- 토큰: curl 인자가 아니라 표준 입력으로 넘어가요. 키체인에 없으면 그렇다고 말하고 멈춰요.
-- install.sh, uninstall.sh: LaunchAgent를 쓰고 띄우고 지우고, 이미지는 남겨요.
-- 문법 검사(`bash -n`)와 shellcheck.
+### Without the app
 
-러너 확인(`runner-check.yml`)은 이 러너에서 실제 작업 하나를 돌려, macOS 27과 Xcode 27.2, iOS 워크플로가 쓰는 도구, 이 Mac과 앞선 작업의 흔적이 없는지, GitHub에 닿는지 봐요.
+The scripts also run on their own. Set `OWNER` (and `OWNER_KIND` and `LABEL`) in `settings.sh`, build the image with `./prepare-image.sh`, store the token in the keychain under the service `ci-runner` and the account `github`, and start the LaunchAgent with `./install.sh`. `./uninstall.sh` removes it. If you open the app later, it takes over from the LaunchAgent and removes it.
 
-## 배포
+### Moving to another Mac
 
-1. `app/VERSION`의 버전을 올려요.
-2. `cd app && SIGN_IDENTITY="Developer ID Application: Raum Labs Inc (29G58K327S)" ./build.sh --release`: 테스트, 빌드, Developer ID 서명, Apple 공증, 스테이플 후 `app/build/ci-runner-<버전>.zip`을 만들어요. 키체인에 Developer ID가 여럿이면 `SIGN_IDENTITY`가 있어야 해요. 공증에는 notarytool 키체인 프로필 `ci-runner-notary`가 있어야 해요. 이 Mac에는 App Store Connect API 키 "ci-runner notarize"(Developer 권한, Key ID 7X95KPPAVL)로 만들어 뒀고, 다른 Mac에서는 키를 새로 만들어 `xcrun notarytool store-credentials ci-runner-notary --key <p8> --key-id <ID> --issuer <Issuer ID>`로 한 번 넣어요.
-3. 커밋하고 `git tag v<버전> && git push origin main v<버전>`.
-4. `gh release create v<버전> app/build/ci-runner-<버전>.zip -R raumlabs/ci-runner-releases --title "ci-runner <버전>" --notes-file <노트>`로 공개 레포에 올려요. 깔린 앱들은 6시간 안에 이 릴리스를 보고 스스로 업데이트해요. 파일 이름은 꼭 `ci-runner-<버전>.zip`이어야 하고, 초안(draft)이나 사전 릴리스(prerelease)는 앱이 받지 않아요.
+Choose **Quit ci-runner** on the old Mac (it deletes any VMs left), delete the app, and remove the token from Keychain Access (the `ci-runner` item). Then install on the new Mac as above.
 
-## 운영
+## Troubleshooting
 
-| 할 일 | 방법 |
+| What | Where |
 | --- | --- |
-| 로그 보기 | 슬롯: `~/Library/Logs/ci-runner/slot-1.log`, VM마다: 같은 폴더의 `ci-<Mac 이름>-<slot>-<시각>.log` (14일 뒤 지워짐) |
-| 멈추기·다시 켜기 | 메뉴의 "러너 끄기" / "러너 켜기" |
-| 동시에 두 작업, VM 크기 | 설정 › CI 러너. macOS는 VM을 동시에 둘까지 허용해요. 두 VM이 겹치면 메모리를 32GB 잡아요 |
-| 러너·Xcode 올리기 | `settings.sh`의 `RUNNER_VERSION`과 `RUNNER_SHA256`, 또는 `BASE_IMAGE`를 바꾸고 `app/build.sh`로 앱을 다시 설치한 뒤, 설정 › CI 러너 › 다시 만들기 |
-| 특정 레포만 보기 | `settings.sh`의 `REPOS`에 레포 이름을 적고 `app/build.sh`. 비워 두면 워크플로가 있는 비공개 레포 전부예요 |
-| 앱 고친 뒤 | `app/build.sh`. 도는 앱을 끄고(남은 VM을 지움) 새 앱을 설치해서 열어요 |
+| A slot's log | `~/Library/Logs/ci-runner/slot-1.log` |
+| One VM's log | `~/Library/Logs/ci-runner/ci-<mac>-<slot>-<time>.log`, kept for 14 days |
+| Images and VMs | `~/Library/Application Support/ci-runner/Images` and `…/VMs` |
 
-- 여러 사람이 같은 계정과 라벨로 켜 두면 작업을 나눠 받아요. 작업을 못 받은 Mac은 VM을 바로 지우고, 바쁜 Mac(메모리나 CPU가 모자랄 때, 설정에 따라 배터리일 때나 쓰는 중일 때)은 작업을 받지 않아요. 자세한 건 [돌아가는 방식](docs/how-it-works.md#여러-mac이-함께-쓸-때).
-- 러너가 켜져 있는 동안 전원에 연결된 Mac은 잠들지 않아요(`caffeinate -s`, 설정에서 끌 수 있어요). 배터리일 때와 덮개를 닫았을 때는 잠들어요.
+The menu shows the reason when the runner can't work, such as no token, GitHub out of reach, or a VM that wouldn't start. More in [docs/troubleshooting.md](docs/troubleshooting.md).
 
-## 지킬 것
+## Development
 
-- 토큰은 이 Mac의 키체인에만 둬요. 파일, 커밋, Linear, Slack, 채팅에 넣지 않아요. VM에는 토큰이 아니라 작업 하나에만 쓰이는 러너 등록만 들어가요.
-- 이 Mac을 잃어버리거나 토큰이 샌 것 같으면 바로 GitHub에서 그 토큰을 Revoke해요(조직이면 조직 › Settings › Personal access tokens › Active tokens, raumlabs는 `raumlabs-ci-runner (MacBook)`). 새면 누군가 가짜 러너를 등록해 그 라벨의 작업과 작업의 시크릿(서명 키 등)을 가져갈 수 있어요.
-- 토큰은 2027-12-18에 만료돼요. 그 전에 새로 만들어 키체인 값을 바꿔요(RAUM-98).
-- 공개 레포에 이 러너를 열지 않아요.
+```
+app/
+  Sources/RunnerCore/   what the menu shows and its text in each language (no AppKit, unit tested)
+  Sources/CIRunner/     the AppKit menu bar app, settings and updater
+  Sources/VMKit/, civm/ pulling, cloning and running VMs with Apple's Virtualization framework
+  Icon/                 the icon source; make-icns.sh builds AppIcon.icns
+runner-loop.sh          one slot: wait for a job, run it in a new VM, delete the VM
+prepare-image.sh        builds the runner image from the base image
+settings.sh             settings shared by the scripts
+install.sh, uninstall.sh  the LaunchAgent for running without the app
+tests/run.sh            script tests
+```
+
+### Tests
+
+| What | How | When |
+| --- | --- | --- |
+| Script tests | `tests/run.sh` | After changing a script. They also run on every push and pull request on a GitHub Linux runner (`.github/workflows/test.yml`) |
+| App tests | `cd app && swift test` | After changing the app. `./build.sh` runs them first |
+| Runner check | `gh workflow run runner-check.yml -R <owner>/ci-runner` | After rebuilding the image or changing the scripts |
+
+`tests/run.sh` starts no VM and calls no GitHub API. It replaces `civm`, the GitHub API, the keychain (`security`), `curl` and `launchctl` with stand-ins and checks what the scripts did with them. It runs on macOS's bash 3.2 and on Linux bash, and also runs `bash -n` and shellcheck. Pass part of a test name to run only matching tests, for example `tests/run.sh job_waiting`.
+
+The runner check runs one real job on the runner and checks the VM: macOS 27 and Xcode 27.2, the tools listed above, nothing from the host Mac or an earlier job, and access to GitHub.
+
+### Releasing
+
+1. Raise the version in `app/VERSION`.
+2. Build a signed, notarized release:
+
+   ```sh
+   cd app
+   SIGN_IDENTITY="Developer ID Application: <Team Name> (<Team ID>)" ./build.sh --release
+   ```
+
+   This runs the tests, builds, signs with the Developer ID, notarizes and staples, and writes `app/build/ci-runner-<version>.zip`. Notarization uses the notarytool keychain profile `ci-runner-notary`. Create it once with `xcrun notarytool store-credentials ci-runner-notary --key <p8 file> --key-id <key ID> --issuer <issuer ID>`.
+3. Commit, then `git tag v<version> && git push origin main v<version>`.
+4. Publish the zip to the public releases repository:
+
+   ```sh
+   gh release create v<version> app/build/ci-runner-<version>.zip \
+     -R raumlabs/ci-runner-releases --title "ci-runner <version>" --notes-file <notes>
+   ```
+
+   Installed apps pick up the release within 6 hours. The file must be named `ci-runner-<version>.zip`. The app ignores drafts and prereleases.
+
+The updater accepts only builds signed by the team in `Updater.team` with the bundle identifier `Updater.bundleID`, from the feed in `Updater.latest` (`app/Sources/CIRunner/Updater.swift`). A build signed by anyone else won't update itself from the official releases. To ship your own builds, change those three values.
+
+## Documentation
+
+These documents are in Korean.
+
+- [docs/how-it-works.md](docs/how-it-works.md): when a VM starts, why the app polls GitHub, API limits, the image, the token, sleep and updates
+- [docs/decisions.md](docs/decisions.md): the options compared, VM speed measurements, and other decisions
+- [docs/troubleshooting.md](docs/troubleshooting.md): where to look, and problems met and how they were fixed
+- [docs/raumlabs.md](docs/raumlabs.md): how Raum Labs runs it (label, repositories, token, release signing)
