@@ -5,7 +5,8 @@ GitHub Actions의 macOS 작업을 내 Mac 안 VM에서 돌리는 self-hosted 러
 - 작업마다 새 macOS 27 VM(Xcode 27.2)을 띄우고, 작업이 끝나면 지워요.
 - 작업은 앞선 작업이 남긴 것도, 이 Mac의 파일·키체인도 보지 못해요.
 - GitHub macOS 러너 요금이 들지 않아요. self-hosted 러너는 지금 GitHub 요금이 없어요.
-- 받기: [Releases](https://github.com/raumlabs/ci-runner/releases)의 `ci-runner-<버전>.zip`을 풀어 `ci-runner.app`을 응용 프로그램 폴더에 넣어요. Apple 공증을 받은 앱이에요.
+- 받기: 공개 레포 [raumlabs/ci-runner-releases](https://github.com/raumlabs/ci-runner-releases/releases)의 `ci-runner-<버전>.zip`을 풀어 `ci-runner.app`을 응용 프로그램 폴더에 넣어요. Apple 공증을 받은 앱이에요. 코드는 이 비공개 레포에 있고, 공개 레포에는 배포 파일만 올려요.
+- 업데이트: 앱이 6시간마다 새 버전을 보고, 받아서 서명을 확인한 뒤 도는 작업이 없을 때 스스로 바꿔요. 설정 › 일반 › 업데이트에서 끄거나 바로 확인할 수 있어요.
 
 자세한 내용:
 
@@ -94,7 +95,8 @@ raumlabs에서 이 러너를 쓰는 작업이에요(2026-12-20, 각 레포의 de
 
 1. `app/VERSION`의 버전을 올려요.
 2. `cd app && SIGN_IDENTITY="Developer ID Application: Raum Labs Inc (29G58K327S)" ./build.sh --release`: 테스트, 빌드, Developer ID 서명, Apple 공증, 스테이플 후 `app/build/ci-runner-<버전>.zip`을 만들어요. 키체인에 Developer ID가 여럿이면 `SIGN_IDENTITY`가 있어야 해요. 공증에는 notarytool 키체인 프로필 `ci-runner-notary`가 있어야 해요. 이 Mac에는 App Store Connect API 키 "ci-runner notarize"(Developer 권한, Key ID 7X95KPPAVL)로 만들어 뒀고, 다른 Mac에서는 키를 새로 만들어 `xcrun notarytool store-credentials ci-runner-notary --key <p8> --key-id <ID> --issuer <Issuer ID>`로 한 번 넣어요.
-3. `gh release create v<버전> app/build/ci-runner-<버전>.zip -R raumlabs/ci-runner`로 올려요.
+3. 커밋하고 `git tag v<버전> && git push origin main v<버전>`.
+4. `gh release create v<버전> app/build/ci-runner-<버전>.zip -R raumlabs/ci-runner-releases --title "ci-runner <버전>" --notes-file <노트>`로 공개 레포에 올려요. 깔린 앱들은 6시간 안에 이 릴리스를 보고 스스로 업데이트해요. 파일 이름은 꼭 `ci-runner-<버전>.zip`이어야 하고, 초안(draft)이나 사전 릴리스(prerelease)는 앱이 받지 않아요.
 
 ## 운영
 
@@ -107,6 +109,7 @@ raumlabs에서 이 러너를 쓰는 작업이에요(2026-12-20, 각 레포의 de
 | 특정 레포만 보기 | `settings.sh`의 `REPOS`에 레포 이름을 적고 `app/build.sh`. 비워 두면 워크플로가 있는 비공개 레포 전부예요 |
 | 앱 고친 뒤 | `app/build.sh`. 도는 앱을 끄고(남은 VM을 지움) 새 앱을 설치해서 열어요 |
 
+- 여러 사람이 같은 계정과 라벨로 켜 두면 작업을 나눠 받아요. 작업을 못 받은 Mac은 VM을 바로 지우고, 바쁜 Mac(메모리나 CPU가 모자랄 때, 설정에 따라 배터리일 때나 쓰는 중일 때)은 작업을 받지 않아요. 자세한 건 [돌아가는 방식](docs/how-it-works.md#여러-mac이-함께-쓸-때).
 - 러너가 켜져 있는 동안 전원에 연결된 Mac은 잠들지 않아요(`caffeinate -s`, 설정에서 끌 수 있어요). 배터리일 때와 덮개를 닫았을 때는 잠들어요.
 
 ## 지킬 것

@@ -32,6 +32,7 @@ interval=$POLL_SECONDS
 job_repo=""
 job_workflow=""
 job_url=""
+job_run=""
 job_name=""
 job_started=0
 state_file=""
@@ -52,7 +53,8 @@ init_slot() {
 log() { printf '%s slot %s: %s\n' "$(date '+%F %T')" "$slot" "$*"; }
 
 # What the menu bar app (menubar/) shows: this slot's state, in one JSON file replaced whole. state is watching,
-# starting, running, backoff, error or stopped; message, for error and backoff, is one of no-owner, no-network, no-repos,
+# starting, running, backoff, paused, error or stopped; message, for paused, is one of on-battery, in-use, busy-memory,
+# busy-cpu, and for error and backoff one of no-owner, no-network, no-repos,
 # no-registration, clone-failed, vm-did-not-start, runner-failed-fast. since is when the state began, until when a backoff ends.
 write_state() {
   local state=$1 message=${2:-} now count json
@@ -172,6 +174,7 @@ job_waiting() {
           job_repo=$repo
           job_workflow=$name
           job_url=$url
+          job_run=$id
           return 0
         fi
       done < <(api GET "repos/$OWNER/$repo/actions/runs?status=$status&per_page=20&exclude_pull_requests=true" |
@@ -179,6 +182,48 @@ job_waiting() {
     done
   done
   return 1
+}
+
+# True when another runner has the job this slot was started for: no job of the run is still queued for
+# this label, and none is this slot's runner's. Several Macs on one account all start a VM for a waiting
+# job and GitHub gives it to the first runner that asks, so the others give their memory back at once
+# rather than waiting IDLE_LIMIT_SECONDS. When GitHub can't be asked, the answer is no.
+job_taken_elsewhere() {
+  local jobs
+  [ -n "$job_run" ] || return 1
+  jobs=$(api GET "repos/$OWNER/$job_repo/actions/runs/$job_run/jobs?filter=latest&per_page=100" 2>/dev/null) || return 1
+  printf '%s' "$jobs" | jq -e --arg label "$label" --arg me "$vm" \
+    '[.jobs[] | select(.labels | index($label))] as $mine
+     | ($mine | length > 0)
+       and ([$mine[] | select(.status == "queued")] | length == 0)
+       and ([$mine[] | select(.runner_name == $me)] | length == 0)' >/dev/null
+}
+
+# This Mac's free memory in MB (free, inactive, speculative and purgeable pages, as macOS can hand them
+# out), its 1-minute load as a percent of its cores, whether it runs on battery, and how long nobody has
+# touched it. Tests replace these.
+free_memory_mb() {
+  vm_stat | awk '/page size of/ {ps = $8} /Pages (free|inactive|speculative|purgeable):/ {n += $NF}
+    END {printf "%d", n * ps / 1048576}'
+}
+load_percent() {
+  awk -v l="$(sysctl -n vm.loadavg | awk '{print $2}')" -v c="$(sysctl -n hw.ncpu)" 'BEGIN {printf "%d", l * 100 / c}'
+}
+on_battery() { pmset -g batt | head -1 | grep -q 'Battery Power'; }
+idle_seconds() { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {printf "%d", $NF / 1000000000; exit}'; }
+
+# True when this Mac may start a VM now (RESOURCE_CHECK, ONLY_ON_POWER, ONLY_WHEN_IDLE); otherwise false
+# with room_reason set: on-battery, in-use, busy-memory or busy-cpu.
+room_reason=""
+mac_has_room() {
+  room_reason=""
+  if [ "$ONLY_ON_POWER" = 1 ] && on_battery; then room_reason=on-battery; return 1; fi
+  if [ "$ONLY_WHEN_IDLE" = 1 ] && [ "$(idle_seconds)" -lt $((IDLE_MINUTES * 60)) ]; then room_reason=in-use; return 1; fi
+  if [ "$RESOURCE_CHECK" = 1 ]; then
+    if [ "$(free_memory_mb)" -lt $((MEMORY_MB + MEMORY_HEADROOM_MB)) ]; then room_reason=busy-memory; return 1; fi
+    if [ "$(load_percent)" -ge "$MAX_LOAD_PERCENT" ]; then room_reason=busy-cpu; return 1; fi
+  fi
+  return 0
 }
 
 remove_vm() {
@@ -240,6 +285,20 @@ run_one_job() {
   fi
   runner_id=$(printf '%s' "$reply" | jq -r .runner.id)
 
+  # Another Mac may have got the job while this one asked for a registration: then no VM at all.
+  if job_taken_elsewhere; then
+    log "another runner took the job; giving the registration back"
+    api DELETE "$runners/$runner_id" >/dev/null 2>&1
+    vm=""
+    runner_id=""
+    job_repo=""
+    job_workflow=""
+    job_url=""
+    job_run=""
+    write_state watching
+    return 0
+  fi
+
   if ! "$CIVM" clone "$IMAGE" "$vm" >/dev/null; then
     log "could not clone $IMAGE; trying again in $RETRY_SECONDS s"
     api DELETE "$runners/$runner_id" >/dev/null 2>&1
@@ -278,9 +337,11 @@ run_one_job() {
       >>"$LOG_DIR/$vm.log" 2>&1 &
   execpid=$!
 
-  # Wait for the runner to finish its job. If it is still idle after IDLE_LIMIT_SECONDS, the job
-  # it was started for went elsewhere or was cancelled, so give its memory back.
+  # Wait for the runner to finish its job. While it has none, a job another runner took is let go at
+  # once (two looks in a row agree, and the runner isn't busy); after IDLE_LIMIT_SECONDS without one,
+  # the job was cancelled or went elsewhere, so the memory is given back either way.
   waited=0
+  local elsewhere=0 lost=""
   while kill -0 "$execpid" 2>/dev/null; do
     sleep "$CHECK_SECONDS"
     waited=$((waited + CHECK_SECONDS))
@@ -288,6 +349,18 @@ run_one_job() {
     if [ -z "$job_name" ]; then
       job_name=$(sed -n 's/.*Running job: //p' "$LOG_DIR/$vm.log" 2>/dev/null | head -1)
       [ -n "$job_name" ] && write_state running
+    fi
+    if [ -z "$job_name" ] && job_taken_elsewhere &&
+      [ "$(api GET "$runners/$runner_id" 2>/dev/null | jq -r .busy)" = "false" ]; then
+      elsewhere=$((elsewhere + 1))
+      if [ "$elsewhere" -ge 2 ]; then
+        log "another runner took the job; removing $vm"
+        lost=1
+        kill "$execpid" 2>/dev/null
+        break
+      fi
+    else
+      elsewhere=0
     fi
     if [ "$waited" -ge "$IDLE_LIMIT_SECONDS" ] &&
       [ "$(api GET "$runners/$runner_id" 2>/dev/null | jq -r .busy)" = "false" ]; then
@@ -305,10 +378,12 @@ run_one_job() {
   job_repo=""
   job_workflow=""
   job_url=""
+  job_run=""
   job_name=""
   # A runner that could not run at all (a broken image, say) would otherwise be followed at once by
   # the next VM for the same waiting job, over and over.
-  if [ "$status" -ne 0 ] && [ "$waited" -lt "$FAILED_FAST_SECONDS" ]; then
+  # (A runner let go because another one took the job did not fail.)
+  if [ -z "$lost" ] && [ "$status" -ne 0 ] && [ "$waited" -lt "$FAILED_FAST_SECONDS" ]; then
     log "the runner stopped within $FAILED_FAST_SECONDS s; waiting $BACKOFF_SECONDS s before the next VM"
     state_until=$(($(date +%s) + BACKOFF_SECONDS))
     write_state backoff runner-failed-fast
@@ -361,8 +436,21 @@ main() {
     exit 1
   fi
   log "watching $OWNER for jobs that want $label"
-  local cleaned=""
+  local cleaned="" resting=""
   while true; do
+    # A Mac without room (or on battery, or in use, as the settings ask) takes no job, so another Mac on
+    # the same account gets it. The slot looks again every POLL_SECONDS.
+    if ! mac_has_room; then
+      [ "$resting" = "$room_reason" ] || log "not taking jobs: $room_reason"
+      resting=$room_reason
+      write_state paused "$room_reason"
+      sleep "$POLL_SECONDS"
+      continue
+    fi
+    if [ -n "$resting" ]; then
+      log "taking jobs again"
+      resting=""
+    fi
     github_reachable || continue
     if ! refresh_repos && [ -z "$repos" ]; then
       log "could not list the repos of $OWNER; trying again in $RETRY_SECONDS s"

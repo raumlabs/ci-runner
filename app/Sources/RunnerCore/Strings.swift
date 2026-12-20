@@ -51,6 +51,24 @@ public enum L {
     public static var jobStarting: String { pick("작업 준비 중", "Preparing job", "ジョブを準備中") }
     public static var viewOnGitHub: String { pick("GitHub에서 보기", "View on GitHub", "GitHub で表示") }
     public static var retryingSoon: String { pick("잠시 쉬는 중", "Retrying soon", "少し待って再試行") }
+    public static var paused: String { pick("쉬는 중", "Not taking jobs", "休止中") }
+    public static func pauseReason(_ code: String) -> String {
+        switch code {
+        case "busy-memory": return pick("메모리가 모자라요", "Not enough free memory", "メモリが足りません")
+        case "busy-cpu": return pick("Mac이 바빠요", "This Mac is busy", "この Mac は混んでいます")
+        case "on-battery": return pick("배터리로 쓰는 중", "On battery", "バッテリー駆動中")
+        case "in-use": return pick("Mac을 쓰는 중", "In use", "使用中")
+        default: return ""
+        }
+    }
+    public static var takeJobs: String { pick("작업 받기", "Take Jobs", "ジョブを受ける") }
+    public static var onlyWithRoom: String {
+        pick("Mac에 여유가 있을 때만 (메모리 · CPU)", "Only when this Mac has room (memory, CPU)", "この Mac に余裕があるときだけ(メモリ・CPU)")
+    }
+    public static var onlyOnPower: String { pick("전원에 연결돼 있을 때만", "Only when plugged in", "電源に接続しているときだけ") }
+    public static var onlyWhenIdle: String {
+        pick("Mac을 5분 넘게 쓰지 않을 때만", "Only when this Mac has been idle for 5 minutes", "この Mac を 5 分以上使っていないときだけ")
+    }
     public static var startingRunner: String { pick("러너 켜는 중", "Starting runner", "ランナーを起動中") }
     public static var waitingForJobs: String { pick("대기 중", "Waiting for jobs", "ジョブ待ち") }
     public static func repos(_ n: Int) -> String { pick("레포 \(n)개", n == 1 ? "1 repo" : "\(n) repos", "リポジトリ \(n) 件") }
@@ -191,6 +209,43 @@ public enum L {
     public static var runnerVersion: String { pick("러너 버전", "Runner Version", "ランナーのバージョン") }
     public static var preventSleep: String { pick("전원에 연결돼 있으면 잠자기 막기", "Prevent Sleep While Plugged In", "電源接続中はスリープしない") }
     public static var version: String { pick("버전", "Version", "バージョン") }
+
+    // Updates
+    public static var updates: String { pick("업데이트", "Updates", "アップデート") }
+    public static var installUpdatesAutomatically: String {
+        pick("새 버전을 자동으로 설치", "Install new versions automatically", "新しいバージョンを自動でインストール")
+    }
+    public static var checkNow: String { pick("지금 확인", "Check Now", "今すぐ確認") }
+    public static var checkingForUpdates: String { pick("확인하는 중…", "Checking…", "確認中…") }
+    public static var upToDate: String { pick("최신 버전이에요", "ci-runner is up to date", "最新バージョンです") }
+    public static func downloadingUpdate(_ v: String) -> String { pick("\(v) 받는 중…", "Downloading \(v)…", "\(v) をダウンロード中…") }
+    public static func updateReady(_ v: String, automatic: Bool) -> String {
+        automatic
+            ? pick("\(v) 준비됨 · 도는 작업이 없을 때 설치해요", "\(v) is ready · installs when no job is running",
+                   "\(v) の準備ができました · ジョブがないときにインストールします")
+            : pick("\(v) 준비됨 · 메뉴에서 설치하세요", "\(v) is ready · install it from the menu",
+                   "\(v) の準備ができました · メニューからインストールできます")
+    }
+    public static func installingUpdate(_ v: String) -> String { pick("\(v) 설치하는 중…", "Installing \(v)…", "\(v) をインストール中…") }
+    public static var cannotReplaceHere: String {
+        pick("이 위치에서는 앱을 바꿀 수 없어요. 응용 프로그램 폴더로 옮겨 주세요",
+             "ci-runner can't replace itself here. Move it to the Applications folder",
+             "この場所ではアプリを置き換えられません。アプリケーションフォルダに移動してください")
+    }
+    public static func updateProblem(_ code: String) -> String {
+        switch code {
+        case "download": return pick("새 버전을 받지 못했어요", "Couldn't download the new version", "新しいバージョンをダウンロードできませんでした")
+        case "signature":
+            return pick("받은 파일의 서명을 확인하지 못해 설치하지 않았어요", "The download didn't pass the signature check, so it wasn't installed",
+                        "署名を確認できなかったため、インストールしませんでした")
+        case "install": return pick("새 버전을 설치하지 못했어요", "Couldn't install the new version", "新しいバージョンをインストールできませんでした")
+        default: return pick("업데이트를 확인하지 못했어요", "Couldn't check for updates", "アップデートを確認できませんでした")
+        }
+    }
+    public static func installUpdate(_ v: String) -> String { pick("업데이트 설치 (\(v))", "Install Update (\(v))", "アップデートをインストール(\(v))") }
+    public static func getVersion(_ v: String) -> String { pick("새 버전 받기 (\(v))", "Get the New Version (\(v))", "新しいバージョンを入手(\(v))") }
+    public static var afterTheJob: String { pick("작업이 끝나면", "After the job", "ジョブ終了後") }
+    public static func updatedTo(_ v: String) -> String { pick("\(v) 버전으로 업데이트했어요", "Updated to \(v)", "\(v) にアップデートしました") }
     public static var showInMenu: String { pick("메뉴에 보일 항목", "Show in Menu", "メニューに表示する項目") }
     public static var openStatusFolder: String { pick("상태 폴더 열기", "Open Status Folder", "ステータスフォルダを開く") }
 }

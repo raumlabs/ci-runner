@@ -6,6 +6,11 @@ enum Prefs {
     static let slots = "slots"
     static let vmSize = "vmSize"              // "cores,megabytes"
     static let keepAwake = "keepAwake"
+    static let resourceCheck = "resourceCheck"     // take jobs only with room for the VM
+    static let onlyOnPower = "onlyOnPower"
+    static let onlyWhenIdle = "onlyWhenIdle"
+    static let autoUpdate = "autoUpdate"           // install new versions by itself
+    static let updatedFrom = "updatedFrom"         // the version an update started from, until the next launch
     static let elapsedInBar = "elapsedInBar"
     static let notifyDone = "notifyDone"
     static let notifyFailed = "notifyFailed"
@@ -24,6 +29,7 @@ enum Prefs {
     static func register() {
         UserDefaults.standard.register(defaults: [
             runnerEnabled: true, slots: 1, vmSize: "8,16384", keepAwake: true, elapsedInBar: true,
+            resourceCheck: true, onlyOnPower: false, onlyWhenIdle: false, autoUpdate: true,
             notifyDone: false, notifyFailed: true, notifyAttention: true, usageInterval: 2.0,
             hiddenItems: [String](), openAtLogin: true, language: "system",
             owner: "", ownerKind: "org", label: "ci-runner", tokenOwner: "",

@@ -52,6 +52,11 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         post("ci-runner", text, info: [:], category: nil)
     }
 
+    /// A note from the app itself, such as an update it installed.
+    func note(_ text: String) {
+        post("ci-runner", text, info: [:], category: nil)
+    }
+
     private func post(_ title: String, _ body: String, info: [String: Any], category: String?) {
         let center = UNUserNotificationCenter.current()
         let send = {

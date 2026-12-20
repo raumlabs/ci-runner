@@ -39,6 +39,16 @@ MEMORY_MB=${MEMORY_MB:-16384}
 SLOTS=${SLOTS:-1}
 # Keep this Mac awake while a slot runs and it is on power (1), or leave sleep to macOS (0).
 KEEP_AWAKE=${KEEP_AWAKE:-1}
+# When this Mac takes jobs. A slot that can't leaves them to other Macs on the same account and label.
+#   RESOURCE_CHECK=1  only with MEMORY_MB plus MEMORY_HEADROOM_MB free and the load under MAX_LOAD_PERCENT
+#   ONLY_ON_POWER=1   only while it is plugged in
+#   ONLY_WHEN_IDLE=1  only when nobody has used its keyboard or mouse for IDLE_MINUTES
+RESOURCE_CHECK=${RESOURCE_CHECK:-1}
+ONLY_ON_POWER=${ONLY_ON_POWER:-0}
+ONLY_WHEN_IDLE=${ONLY_WHEN_IDLE:-0}
+MEMORY_HEADROOM_MB=2048
+MAX_LOAD_PERCENT=70
+IDLE_MINUTES=5
 
 # Repos whose waiting jobs are looked for. Empty: every private, unarchived repo of OWNER that has a
 # workflow, found again every REPO_REFRESH_SECONDS, so a new repo needs nothing here.

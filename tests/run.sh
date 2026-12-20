@@ -83,6 +83,7 @@ load_loop() {
   export OWNER=raumlabs OWNER_KIND=${TEST_KIND:-org} LABEL=raum-mac NAME_PREFIX=raum-mac IMAGE=raum-runner
   export LOG_DIR="$T_DIR/logs"
   export RETRY_SECONDS=0 BACKOFF_SECONDS=${TEST_BACKOFF:-300} FAILED_FAST_SECONDS=60 CHECK_SECONDS=0 BOOT_TRIES=3 BOOT_WAIT=0
+  export RESOURCE_CHECK=1 ONLY_ON_POWER=0 ONLY_WHEN_IDLE=0
   # shellcheck source=runner-loop.sh
   source "$root/runner-loop.sh"
   sleep() {
@@ -91,6 +92,11 @@ load_loop() {
     return 0
   }
   stub_api
+  # This Mac, as the tests set it: plenty of room unless a test says otherwise.
+  free_memory_mb() { echo "${TEST_FREE_MB:-40000}"; }
+  load_percent() { echo "${TEST_LOAD:-10}"; }
+  on_battery() { [ "${TEST_BATTERY:-0}" = 1 ]; }
+  idle_seconds() { echo "${TEST_IDLE:-3600}"; }
   init_slot 1
 }
 
@@ -208,6 +214,70 @@ test_without_github_the_slot_says_so_and_waits_a_minute() {
   reply GET rate_limit <<<'{}'
   github_reachable >>"$T_DIR/loop.out" || fail "GitHub not reachable with an answer"
   contains "$T_DIR/loop.out" "reached again"
+}
+
+test_a_mac_without_room_takes_no_job() {
+  load_loop
+  mac_has_room || fail "a free Mac has no room: $room_reason"
+  TEST_FREE_MB=12000; if mac_has_room; then fail "took a job with 12 GB free"; fi; equals "$room_reason" busy-memory
+  TEST_FREE_MB=40000 TEST_LOAD=85; if mac_has_room; then fail "took a job at 85% load"; fi; equals "$room_reason" busy-cpu
+  TEST_LOAD=10 TEST_BATTERY=1; mac_has_room || fail "on battery counted without ONLY_ON_POWER"
+  ONLY_ON_POWER=1; if mac_has_room; then fail "took a job on battery"; fi; equals "$room_reason" on-battery
+  ONLY_ON_POWER=0 ONLY_WHEN_IDLE=1 TEST_IDLE=30; if mac_has_room; then fail "took a job while in use"; fi; equals "$room_reason" in-use
+  TEST_IDLE=600; mac_has_room || fail "an idle Mac has no room"
+  RESOURCE_CHECK=0 TEST_FREE_MB=100 TEST_LOAD=99; mac_has_room || fail "RESOURCE_CHECK=0 still checked"
+}
+
+test_a_job_another_runner_took_before_the_vm_gets_no_vm() {
+  load_loop
+  jit_reply
+  job_repo=app job_run=77
+  reply GET "repos/raumlabs/app/actions/runs/77/jobs?filter=latest&per_page=100" <<<'{"jobs": [
+    {"status": "in_progress", "labels": ["self-hosted", "raum-mac"], "runner_name": "ci-other-mac-1-x"}]}'
+  run_one_job >"$T_DIR/loop.out" || fail "run_one_job returned $?"
+  lacks "$T_DIR/civm.log" "clone"
+  contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/9"
+  contains "$T_DIR/loop.out" "another runner took the job"
+}
+
+test_a_vm_whose_job_went_to_another_runner_is_removed_at_once() {
+  load_loop
+  jit_reply
+  job_repo=app job_run=77
+  # Queued while the VM starts, then taken by another Mac's runner; this runner stays idle.
+  reply GET "repos/raumlabs/app/actions/runs/77/jobs?filter=latest&per_page=100" <<<'{"jobs": [
+    {"status": "queued", "labels": ["self-hosted", "raum-mac"], "runner_name": null}]}'
+  reply GET "orgs/raumlabs/actions/runners/9" <<<'{"id": 9, "busy": false}'
+  export CIVM_RUNNER_SECONDS=30 REAL_SLEEP=1
+  CHECK_SECONDS=1
+  ( sleep 2; reply GET "repos/raumlabs/app/actions/runs/77/jobs?filter=latest&per_page=100" <<<'{"jobs": [
+    {"status": "in_progress", "labels": ["self-hosted", "raum-mac"], "runner_name": "ci-other-mac-1-x"}]}' ) &
+  started=$(date +%s)
+  run_one_job >"$T_DIR/loop.out"
+  [ $(($(date +%s) - started)) -lt 15 ] || fail "kept the VM $(($(date +%s) - started)) s for a job another runner took"
+  contains "$T_DIR/loop.out" "another runner took the job; removing"
+  contains "$T_DIR/civm.log" "delete raum-mac-1-"
+  lacks "$T_DIR/loop.out" "waiting 300 s"
+}
+
+test_a_vm_that_got_the_job_is_kept() {
+  load_loop
+  jit_reply
+  job_repo=app job_run=77
+  reply GET "orgs/raumlabs/actions/runners/9" <<<'{"id": 9, "busy": false}'
+  export CIVM_RUNNER_SECONDS=4 REAL_SLEEP=1
+  CHECK_SECONDS=1
+  # Once the VM exists, GitHub shows the job as taken by this slot's runner.
+  ( for _ in $(seq 1 50); do
+      vm_name=$(sed -n 's/^clone raum-runner //p' "$T_DIR/civm.log")
+      [ -n "$vm_name" ] && break
+      command sleep 0.1
+    done
+    reply GET "repos/raumlabs/app/actions/runs/77/jobs?filter=latest&per_page=100" <<<"{\"jobs\": [
+      {\"status\": \"in_progress\", \"labels\": [\"self-hosted\", \"raum-mac\"], \"runner_name\": \"$vm_name\"}]}" ) &
+  run_one_job >"$T_DIR/loop.out"
+  lacks "$T_DIR/loop.out" "another runner took the job"
+  contains "$T_DIR/loop.out" "is done (runner exit 0)"
 }
 
 test_refresh_repos_looks_less_often_when_there_are_many_repos() {

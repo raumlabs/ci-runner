@@ -83,6 +83,10 @@ final class MenuModelTests: XCTestCase {
         for case let .item(i, _, v, _, _, _, _) in entries where i == id { return v }
         return nil
     }
+    func action(_ entries: [MenuEntry], _ id: String) -> MenuAction? {
+        for case let .item(i, _, _, a, _, _, _) in entries where i == id { return a }
+        return nil
+    }
 
     func testSetupNeedsTheToken() {
         let s = Snapshot(setup: SetupState(account: "raumlabs", image: .ready, token: false),
@@ -185,6 +189,72 @@ final class MenuModelTests: XCTestCase {
         XCTAssertNil(value(MenuModel.build(dayLater).entries, "failed"))
         // Older records have no result and go by the exit status.
         XCTAssertTrue(JobRecord(repo: "r", workflow: "w", started: 0, ended: 1, exit: 1).failed)
+    }
+
+    func testVersionsCompareByNumber() {
+        XCTAssertEqual(Version("v1.1.0"), Version("1.1"))
+        XCTAssertTrue(Version("1.0.9")! < Version("1.1.0")!)
+        XCTAssertTrue(Version("1.10.0")! > Version("1.9.3")!)
+        XCTAssertNil(Version("1.1.0-beta"))
+        XCTAssertNil(Version(""))
+        XCTAssertEqual(Version("v2.0.1")?.description, "2.0.1")
+    }
+
+    func testReleaseTakesTheZipOfItsVersion() throws {
+        let json = """
+        {"tag_name": "v1.2.0", "html_url": "https://github.com/raumlabs/ci-runner-releases/releases/tag/v1.2.0",
+         "draft": false, "prerelease": false,
+         "assets": [
+           {"name": "notes.txt", "browser_download_url": "https://example.com/notes.txt", "size": 3},
+           {"name": "ci-runner-1.2.0.zip", "size": 19000000,
+            "browser_download_url": "https://github.com/raumlabs/ci-runner-releases/releases/download/v1.2.0/ci-runner-1.2.0.zip",
+            "digest": "sha256:ABCDEF0123"}]}
+        """
+        let r = try XCTUnwrap(Release.parse(Data(json.utf8)))
+        XCTAssertEqual(r.version, Version("1.2.0"))
+        XCTAssertEqual(r.zip.lastPathComponent, "ci-runner-1.2.0.zip")
+        XCTAssertEqual(r.sha256, "abcdef0123")
+        XCTAssertEqual(r.size, 19_000_000)
+        // No zip of its own version, a draft, a prerelease or a plain-http link: no release.
+        XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "ci-runner-1.2.0.zip\", \"size", with: "other.zip\", \"size").utf8)))
+        XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "\"draft\": false", with: "\"draft\": true").utf8)))
+        XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "\"prerelease\": false", with: "\"prerelease\": true").utf8)))
+        XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "https://github.com/raumlabs/ci-runner-releases/releases/download", with: "http://github.com/x").utf8)))
+    }
+
+    func testTheMenuOffersAReadyUpdate() {
+        let offer = UpdateOffer(version: "1.2.0", installsItself: true, page: "https://example.com/r")
+        let idle = SlotState(slot: "1", state: "watching", pid: 1, since: 0, repos: 6)
+        let (_, e) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [idle],
+                                              update: offer, now: now))
+        XCTAssertTrue(titles(e).contains("업데이트 설치 (1.2.0)"))
+        XCTAssertNil(value(e, "update"))
+        XCTAssertEqual(action(e, "update"), .installUpdate)
+        // While a job runs it says it waits for the job.
+        let busy = SlotState(slot: "1", state: "running", pid: 1, since: 0, repos: 6)
+        let (_, during) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [busy],
+                                                   update: offer, now: now))
+        XCTAssertEqual(value(during, "update"), .text("작업이 끝나면"))
+        // An app that can't replace itself links to the release instead.
+        let manual = UpdateOffer(version: "1.2.0", installsItself: false, page: "https://example.com/r")
+        let (_, m) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [idle],
+                                              update: manual, now: now))
+        XCTAssertEqual(action(m, "update"), .open("https://example.com/r"))
+        // Nothing to offer: no row.
+        let (_, none) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [idle], now: now))
+        XCTAssertFalse(none.contains { if case .item(let id, _, _, _, _, _, _) = $0 { return id == "update" }; return false })
+    }
+
+    func testAMacWithoutRoomSaysWhy() {
+        let slot = SlotState(slot: "1", state: "paused", message: "busy-memory", pid: 1, since: 0, repos: 6)
+        let (bar, e) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot], now: now))
+        XCTAssertEqual(bar, .idle)
+        XCTAssertEqual(value(e, "ci-state"), .text("메모리가 모자라요"))
+        XCTAssertTrue(titles(e).contains("쉬는 중"))
+        // One slot still taking jobs: the Mac is waiting for jobs, not resting.
+        let other = SlotState(slot: "2", state: "watching", pid: 2, since: 0, repos: 6)
+        let (_, both) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot, other], now: now))
+        XCTAssertEqual(value(both, "ci-state"), .text("레포 6개"))
     }
 
     func testRunnerProblem() {

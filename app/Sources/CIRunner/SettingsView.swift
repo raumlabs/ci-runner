@@ -15,6 +15,8 @@ struct GeneralTab: View {
     @AppStorage(Prefs.notifyFailed) var notifyFailed = true
     @AppStorage(Prefs.notifyAttention) var notifyAttention = true
     @AppStorage(Prefs.usageInterval) var usageInterval = 2.0
+    @AppStorage(Prefs.autoUpdate) var autoUpdate = true
+    @EnvironmentObject var controller: Controller
 
     var body: some View {
         let _ = language   // redraw in the new language as soon as it changes
@@ -53,6 +55,15 @@ struct GeneralTab: View {
                 .fixedSize()
             }
             Divider()
+            Section {
+                LabeledContent(column(L.updates)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(L.installUpdatesAutomatically, isOn: $autoUpdate)
+                        UpdateRow(updater: controller.updater)
+                    }
+                }
+            }
+            Divider()
             LabeledContent(column(L.version)) {
                 Text(verbatim: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     .textSelection(.enabled)
@@ -65,6 +76,21 @@ struct GeneralTab: View {
     }
 }
 
+/// "Check Now" and what the last look found.
+struct UpdateRow: View {
+    @ObservedObject var updater: Updater
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(L.checkNow) { updater.check() }
+                .disabled(updater.working)
+            Text(updater.status)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct RunnerTab: View {
     @EnvironmentObject var controller: Controller
     @AppStorage(Prefs.language) var language = "system"
@@ -72,6 +98,9 @@ struct RunnerTab: View {
     @AppStorage(Prefs.slots) var slots = 1
     @AppStorage(Prefs.vmSize) var vmSize = "8,16384"
     @AppStorage(Prefs.keepAwake) var keepAwake = true
+    @AppStorage(Prefs.resourceCheck) var resourceCheck = true
+    @AppStorage(Prefs.onlyOnPower) var onlyOnPower = false
+    @AppStorage(Prefs.onlyWhenIdle) var onlyWhenIdle = false
     @AppStorage(Prefs.owner) var owner = ""
     @AppStorage(Prefs.ownerKind) var ownerKind = "org"
     @AppStorage(Prefs.label) var label = "ci-runner"
@@ -95,6 +124,13 @@ struct RunnerTab: View {
                     Text(L.cores(8, gigabytes: 16)).tag("8,16384")
                 }
                 .fixedSize()
+                LabeledContent(column(L.takeJobs)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(L.onlyWithRoom, isOn: $resourceCheck)
+                        Toggle(L.onlyOnPower, isOn: $onlyOnPower)
+                        Toggle(L.onlyWhenIdle, isOn: $onlyWhenIdle)
+                    }
+                }
                 LabeledContent(column(L.power)) {
                     Toggle(L.preventSleep, isOn: $keepAwake)
                 }

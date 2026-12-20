@@ -52,14 +52,18 @@ public struct Snapshot: Equatable, Sendable {
     public var hidden: Set<String>
     /// Runs whose failed jobs were sent to run again from the menu: their failure is no longer shown.
     public var retried: Set<String>
+    /// A newer version of ci-runner, once it is downloaded and checked (or found, when it can't install itself).
+    public var update: UpdateOffer?
     public var now: Date
 
     public init(setup: SetupState, runnerEnabled: Bool, runnerAlive: Bool, slots: [SlotState] = [],
                 recent: [JobRecord] = [], providers: [ProviderEntry] = [], usage: Usage? = nil,
-                elapsedInBar: Bool = true, hidden: Set<String> = [], retried: Set<String> = [], now: Date) {
+                elapsedInBar: Bool = true, hidden: Set<String> = [], retried: Set<String> = [],
+                update: UpdateOffer? = nil, now: Date) {
         self.setup = setup; self.runnerEnabled = runnerEnabled; self.runnerAlive = runnerAlive
         self.slots = slots; self.recent = recent; self.providers = providers; self.usage = usage
-        self.elapsedInBar = elapsedInBar; self.hidden = hidden; self.retried = retried; self.now = now
+        self.elapsedInBar = elapsedInBar; self.hidden = hidden; self.retried = retried; self.update = update
+        self.now = now
     }
 }
 
@@ -80,6 +84,7 @@ public enum MenuAction: Equatable, Sendable {
     case startRunner, stopRunner
     case activityMonitor
     case signal(provider: String, signal: String)
+    case installUpdate
     case settings, quit
 }
 
@@ -131,6 +136,17 @@ public enum MenuModel {
             entries += section
         }
         if !entries.isEmpty { entries.append(.separator) }
+        if let offer = s.update {
+            if offer.installsItself {
+                // It installs when no job is running; until then the row says it waits for the job.
+                let busy = s.slots.contains(where: \.holdsVM)
+                entries.append(.item(id: "update", title: L.installUpdate(offer.version),
+                                     value: busy ? .text(L.afterTheJob) : nil, action: .installUpdate))
+            } else {
+                entries.append(.item(id: "update", title: L.getVersion(offer.version),
+                                     action: offer.page.isEmpty ? nil : .open(offer.page)))
+            }
+        }
         entries.append(.item(id: "settings", title: L.settings, action: .settings))
         entries.append(.item(id: "quit", title: L.quit, action: .quit))
         return (bar, entries)
@@ -164,6 +180,9 @@ public enum MenuModel {
             let left = max(0, resting.until - s.now.timeIntervalSince1970)
             e.append(.item(id: "ci-state", title: L.retryingSoon, value: .attention(Format.elapsed(left))))
             bar = .attention
+        } else if !s.slots.isEmpty, s.slots.allSatisfy({ $0.state == "paused" }) {
+            // Not taking jobs for now (no room, on battery, in use): another Mac on the account takes them.
+            e.append(.item(id: "ci-state", title: L.paused, value: .text(L.pauseReason(s.slots[0].message))))
         } else if !s.runnerAlive || s.slots.isEmpty {
             e.append(.item(id: "ci-state", title: L.startingRunner, value: .spinner("")))
         } else {

@@ -63,3 +63,8 @@ typerail의 TypeRailKit 빌드와 CI 테스트를 같은 커밋(69a3d5d), CI의 
 - 복제는 APFS 복제라 즉시 끝나고, 디스크 공간도 VM이 쓴 만큼만 들어요. 다른 VM과 MAC 주소가 겹치면 새로 만들어요.
 - 확인: 같은 이미지에서 부팅해 SSH가 열리기까지 15~19초(Tart와 같음). ghcr.io에서 받은 조각이 Tart가 받은 디스크와 바이트 단위로 같아요.
 - macOS는 한 Mac에서 macOS VM을 동시에 둘까지만 허용해요.
+
+## 업데이트: 공개 릴리스 레포에서 스스로 (2026-12-20)
+
+- 앱이 6시간마다 새 버전을 보고, 서명과 공증을 확인한 뒤 도는 작업이 없을 때 스스로 바꿔요. Sparkle 같은 프레임워크 없이 GitHub 릴리스 API와 macOS의 코드 서명 검사(Security 프레임워크, spctl)로 해요. 서명 키를 따로 두지 않고, Apple이 공증한 Raum Labs Inc Developer ID 서명을 믿어요.
+- 배포 파일은 공개 레포 raumlabs/ci-runner-releases에 올려요. 코드 레포는 비공개로 두고, 누구나(다른 계정 사용자도) 토큰 없이 받을 수 있게요. 코드 레포를 공개하는 안, 토큰에 Contents 권한을 더하는 안(raumlabs 사람만 받음)과 비교해 이렇게 정했어요(RAUM-104).

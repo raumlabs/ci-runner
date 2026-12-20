@@ -8,6 +8,7 @@ import ServiceManagement
 final class Controller: ObservableObject {
     let runner = Runner()
     let setup = Setup()
+    let updater = Updater()
     private let usage = UsageSampler()
     private let notifier = Notifier()
     private var menu: StatusMenu?
@@ -42,6 +43,7 @@ final class Controller: ObservableObject {
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.settingsChanged() }
         }
+        updater.launched { [weak self] in self?.notifier.note($0) }
         setup.refresh(force: true)
         lastSetupCheck = Date()
         tick()
@@ -81,10 +83,18 @@ final class Controller: ObservableObject {
         if tokenPresent != setup.token { tokenPresent = setup.token }
         if imageReady != (setup.image == .ready) { imageReady = setup.image == .ready }
 
+        // An update waits for the running job and for the runner image being made.
+        var makingImage = false
+        switch setup.image {
+        case .building, .pulling: makingImage = true
+        default: break
+        }
+        if !quitting { updater.tick(now: now, busy: makingImage || slots.contains(where: \.holdsVM)) }
+
         let snapshot = Snapshot(setup: setup.state, runnerEnabled: Prefs.d.bool(forKey: Prefs.runnerEnabled),
                                 runnerAlive: runner.alive || !tookOver, slots: slots, recent: recent,
                                 providers: found, usage: sample, elapsedInBar: Prefs.d.bool(forKey: Prefs.elapsedInBar),
-                                hidden: Prefs.hidden, retried: retried, now: now)
+                                hidden: Prefs.hidden, retried: retried, update: updater.offer, now: now)
         let (bar, entries) = MenuModel.build(snapshot)
         menu?.update(bar: bar, entries: entries)
         settingsWindow.relabel()
@@ -102,7 +112,8 @@ final class Controller: ObservableObject {
     private var wantedConfig: String {
         let vm = Prefs.vm
         return "\(Prefs.d.integer(forKey: Prefs.slots)),\(vm.cpu),\(vm.memoryMB),\(Prefs.d.bool(forKey: Prefs.keepAwake)),"
-            + "\(Prefs.ownerName),\(Prefs.isOrganization),\(Prefs.labelName)"
+            + "\(Prefs.ownerName),\(Prefs.isOrganization),\(Prefs.labelName),"
+            + "\(Prefs.d.bool(forKey: Prefs.resourceCheck)),\(Prefs.d.bool(forKey: Prefs.onlyOnPower)),\(Prefs.d.bool(forKey: Prefs.onlyWhenIdle))"
     }
 
     private func keepRunner() {
@@ -135,6 +146,9 @@ final class Controller: ObservableObject {
         let env = Shell.scriptEnvironment(extra: [
             "SLOTS": "\(slots)", "CPU": "\(vm.cpu)", "MEMORY_MB": "\(vm.memoryMB)",
             "KEEP_AWAKE": Prefs.d.bool(forKey: Prefs.keepAwake) ? "1" : "0",
+            "RESOURCE_CHECK": Prefs.d.bool(forKey: Prefs.resourceCheck) ? "1" : "0",
+            "ONLY_ON_POWER": Prefs.d.bool(forKey: Prefs.onlyOnPower) ? "1" : "0",
+            "ONLY_WHEN_IDLE": Prefs.d.bool(forKey: Prefs.onlyWhenIdle) ? "1" : "0",
         ])
         runner.start(slots: slots, env: env)
         runnerConfig = wantedConfig
@@ -161,6 +175,7 @@ final class Controller: ObservableObject {
             NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"),
                                                configuration: NSWorkspace.OpenConfiguration())
         case let .signal(provider, signal): StatusFolder.signal(provider: provider, signal)
+        case .installUpdate: updater.installWhenIdle()
         case .settings: openSettings()
         case .quit: NSApp.terminate(nil)
         }
