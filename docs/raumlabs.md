@@ -42,12 +42,12 @@ runs-on: [self-hosted, raum-mac]
   ```
 
 - 공증: notarytool 키체인 프로필 `ci-runner-notary`. Eric의 MacBook에는 App Store Connect API 키 "ci-runner notarize"(Developer 권한, Key ID 7X95KPPAVL)로 만들어 뒀어요. 다른 Mac에서는 키를 새로 만들어 README의 Releasing 방법대로 한 번 넣어요.
-- 배포 파일은 공개 레포 [raumlabs/ci-runner-releases](https://github.com/raumlabs/ci-runner-releases)에 올려요. 앱이 토큰 없이 업데이트를 받으려면 공개 레포여야 해서예요. 코드는 비공개 레포 raumlabs/ci-runner에 있어요.
+- 코드와 배포 파일 모두 공개 레포 [raumlabs/ci-runner](https://github.com/raumlabs/ci-runner)에 있어요(MIT). 1.1.0까지 쓰던 릴리스 전용 레포 raumlabs/ci-runner-releases는 1.1.0을 1.1.1로 넘기는 데까지만 쓰고 지워요(RAUM-110).
 
 ## 러너 확인
 
-이미지를 다시 만들었거나 스크립트를 바꿨으면 실제 작업 하나로 확인해요.
+이미지를 다시 만들었거나 스크립트를 바꿨으면 실제 작업 하나로 확인해요. ci-runner 레포는 공개 레포라 러너가 그 작업을 받지 않아요. `.github/workflows/runner-check.yml`을 raumlabs의 비공개 레포에 복사해 그 레포에서 돌려요.
 
 ```sh
-gh workflow run runner-check.yml -R raumlabs/ci-runner
+gh workflow run runner-check.yml -R raumlabs/<비공개 레포>
 ```

@@ -202,12 +202,12 @@ final class MenuModelTests: XCTestCase {
 
     func testReleaseTakesTheZipOfItsVersion() throws {
         let json = """
-        {"tag_name": "v1.2.0", "html_url": "https://github.com/raumlabs/ci-runner-releases/releases/tag/v1.2.0",
+        {"tag_name": "v1.2.0", "html_url": "https://github.com/raumlabs/ci-runner/releases/tag/v1.2.0",
          "draft": false, "prerelease": false,
          "assets": [
            {"name": "notes.txt", "browser_download_url": "https://example.com/notes.txt", "size": 3},
            {"name": "ci-runner-1.2.0.zip", "size": 19000000,
-            "browser_download_url": "https://github.com/raumlabs/ci-runner-releases/releases/download/v1.2.0/ci-runner-1.2.0.zip",
+            "browser_download_url": "https://github.com/raumlabs/ci-runner/releases/download/v1.2.0/ci-runner-1.2.0.zip",
             "digest": "sha256:ABCDEF0123"}]}
         """
         let r = try XCTUnwrap(Release.parse(Data(json.utf8)))
@@ -219,7 +219,7 @@ final class MenuModelTests: XCTestCase {
         XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "ci-runner-1.2.0.zip\", \"size", with: "other.zip\", \"size").utf8)))
         XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "\"draft\": false", with: "\"draft\": true").utf8)))
         XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "\"prerelease\": false", with: "\"prerelease\": true").utf8)))
-        XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "https://github.com/raumlabs/ci-runner-releases/releases/download", with: "http://github.com/x").utf8)))
+        XCTAssertNil(Release.parse(Data(json.replacingOccurrences(of: "https://github.com/raumlabs/ci-runner/releases/download", with: "http://github.com/x").utf8)))
     }
 
     func testTheMenuOffersAReadyUpdate() {

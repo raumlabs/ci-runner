@@ -3,7 +3,7 @@ import CryptoKit
 import RunnerCore
 import Security
 
-/// Keeps ci-runner up to date from its public releases (github.com/raumlabs/ci-runner-releases).
+/// Keeps ci-runner up to date from its releases (github.com/raumlabs/ci-runner/releases).
 ///
 /// Every 6 hours, and from Settings, it asks GitHub for the newest release. A newer one is downloaded,
 /// checked against GitHub's SHA-256 of the zip, unzipped, and kept only if it is ci-runner, of that
@@ -26,7 +26,7 @@ final class Updater: ObservableObject {
         case cannotReplace(String)
     }
 
-    static let latest = URL(string: "https://api.github.com/repos/raumlabs/ci-runner-releases/releases/latest")!
+    static let latest = URL(string: "https://api.github.com/repos/raumlabs/ci-runner/releases/latest")!
     nonisolated static let bundleID = "com.raumlabs.ci-runner"
     /// Raum Labs Inc's Developer ID team. A download signed by anyone else is not installed.
     nonisolated static let team = "29G58K327S"

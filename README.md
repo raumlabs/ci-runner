@@ -35,7 +35,7 @@ ci-runner is a menu bar app for Apple silicon Macs. It downloads a macOS image w
 
 ## Install
 
-1. Download `ci-runner-<version>.zip` from [the releases page](https://github.com/raumlabs/ci-runner-releases/releases), unzip it, and move `ci-runner.app` to your Applications folder. The app is signed with a Developer ID and notarized by Apple.
+1. Download `ci-runner-<version>.zip` from [Releases](https://github.com/raumlabs/ci-runner/releases), unzip it, and move `ci-runner.app` to your Applications folder. The app is signed with a Developer ID and notarized by Apple.
 2. Open it. A cat appears in the menu bar.
 3. The app downloads the base image, Cirrus Labs' macOS 27 with Xcode 27.2, and builds the runner image from it. The menu shows the progress. The download can take a few hours, and resumes where it stopped if it's interrupted. The app won't start if less than 120 GB of disk space is free.
 
@@ -145,7 +145,7 @@ While the runner is on and the Mac is plugged in, the Mac doesn't sleep (`caffei
 
 ## Updates
 
-About a minute after launch and every 6 hours after that, the app checks [raumlabs/ci-runner-releases](https://github.com/raumlabs/ci-runner-releases) for a newer version. You can also check from Settings › General › Updates › Check Now.
+About a minute after launch and every 6 hours after that, the app checks this repository's [releases](https://github.com/raumlabs/ci-runner/releases) for a newer version. You can also check from Settings › General › Updates › Check Now.
 
 A new version is installed only after all of these pass:
 
@@ -224,11 +224,11 @@ tests/run.sh            script tests
 | --- | --- | --- |
 | Script tests | `tests/run.sh` | After changing a script. They also run on every push and pull request on a GitHub Linux runner (`.github/workflows/test.yml`) |
 | App tests | `cd app && swift test` | After changing the app. `./build.sh` runs them first |
-| Runner check | `gh workflow run runner-check.yml -R <owner>/ci-runner` | After rebuilding the image or changing the scripts |
+| Runner check | `.github/workflows/runner-check.yml`, run from a private repository | After rebuilding the image or changing the scripts |
 
 `tests/run.sh` starts no VM and calls no GitHub API. It replaces `civm`, the GitHub API, the keychain (`security`), `curl` and `launchctl` with stand-ins and checks what the scripts did with them. It runs on macOS's bash 3.2 and on Linux bash, and also runs `bash -n` and shellcheck. Pass part of a test name to run only matching tests, for example `tests/run.sh job_waiting`.
 
-The runner check runs one real job on the runner and checks the VM: macOS 27 and Xcode 27.2, the tools listed above, nothing from the host Mac or an earlier job, and access to GitHub.
+The runner check runs one real job on the runner and checks the VM: macOS 27 and Xcode 27.2, the tools listed above, nothing from the host Mac or an earlier job, and access to GitHub. The runner takes no jobs from public repositories, this one included, so copy the workflow into a private repository of the account the runner serves, set its label, and run it there with `gh workflow run runner-check.yml -R <owner>/<repo>`.
 
 ### Releasing
 
@@ -242,11 +242,11 @@ The runner check runs one real job on the runner and checks the VM: macOS 27 and
 
    This runs the tests, builds, signs with the Developer ID, notarizes and staples, and writes `app/build/ci-runner-<version>.zip`. Notarization uses the notarytool keychain profile `ci-runner-notary`. Create it once with `xcrun notarytool store-credentials ci-runner-notary --key <p8 file> --key-id <key ID> --issuer <issuer ID>`.
 3. Commit, then `git tag v<version> && git push origin main v<version>`.
-4. Publish the zip to the public releases repository:
+4. Publish the zip as a release:
 
    ```sh
    gh release create v<version> app/build/ci-runner-<version>.zip \
-     -R raumlabs/ci-runner-releases --title "ci-runner <version>" --notes-file <notes>
+     --title "ci-runner <version>" --notes-file <notes>
    ```
 
    Installed apps pick up the release within 6 hours. The file must be named `ci-runner-<version>.zip`. The app ignores drafts and prereleases.

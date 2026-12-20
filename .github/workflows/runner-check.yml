@@ -1,7 +1,8 @@
 # Runs one job on the raum-mac runner itself and checks what a job gets: a fresh macOS 27 VM with
 # Xcode 27.2, the tools the iOS workflows use, nothing from the host Mac or an earlier job, and
-# GitHub within reach. Run it after ./prepare-image.sh or a change to the scripts:
-#   gh workflow run runner-check.yml -R raumlabs/ci-runner
+# GitHub within reach. Run it after ./prepare-image.sh or a change to the scripts. The runner takes no
+# jobs from public repositories, ci-runner included, so it runs from a copy in a private repository:
+#   gh workflow run runner-check.yml -R <owner>/<private repo>
 name: Runner check
 
 on:
