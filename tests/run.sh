@@ -1,12 +1,12 @@
 #!/bin/bash
-# Tests for the scripts in this repo. They start no VM and call no GitHub: tart, the GitHub API,
+# Tests for the scripts in this repo. They start no VM and call no GitHub: civm, the GitHub API,
 # security, curl and launchctl are stand-ins that write down what they were asked, so each test can
 # check what the scripts did. Runs on macOS's /bin/bash (3.2) and on Linux.
 #
 #   tests/run.sh            every test, then shellcheck if it is installed
 #   tests/run.sh job_waiting   only the tests whose name contains "job_waiting"
 # The tests read and set the variables runner-loop.sh and settings.sh define.
-# shellcheck disable=SC2034,SC2154
+# shellcheck disable=SC2034,SC2154,SC2030,SC2031
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/ci-runner-tests.XXXXXX")
@@ -18,23 +18,26 @@ failures=""
 
 # --- stand-ins ------------------------------------------------------------------------------------
 
-# tart: writes each call to $T_DIR/tart.log. TART_VMS is what `tart list` shows; TART_CLONE_EXIT,
-# TART_BOOT_EXIT (the `exec <vm> true` that waits for the VM) and TART_RUNNER_EXIT (the runner's
-# `exec -i`) set exit codes; TART_RUNNER_SECONDS keeps the runner going that long.
-cat >"$work/tart" <<'EOF'
+# civm: writes each call to $T_DIR/civm.log. CIVM_VMS is what `civm list` shows; CIVM_CLONE_EXIT,
+# CIVM_BOOT_EXIT (the `exec <vm> true` that waits for the VM) and CIVM_RUNNER_EXIT (the runner's
+# `exec -i`) set exit codes; CIVM_RUNNER_SECONDS keeps the runner going that long, and CIVM_RUNNER_JOB
+# is the job it says it took.
+cat >"$work/civm" <<'EOF'
 #!/bin/bash
-echo "$*" >>"$T_DIR/tart.log"
+echo "$*" >>"$T_DIR/civm.log"
 case "$1" in
-  list) for v in ${TART_VMS:-}; do echo "$v"; done ;;
-  clone) exit "${TART_CLONE_EXIT:-0}" ;;
+  list) for v in ${CIVM_VMS:-}; do echo "$v"; done ;;
+  clone) exit "${CIVM_CLONE_EXIT:-0}" ;;
   exec)
     if [ "$2" = -i ]; then
       cat >"$T_DIR/jit.txt"
+      [ -n "${CIVM_RUNNER_JOB:-}" ] && echo "2026-12-19 10:00:00Z: Running job: $CIVM_RUNNER_JOB"
+      [ -n "${CIVM_RUNNER_RESULT:-}" ] && echo "2026-12-19 10:05:00Z: Job $CIVM_RUNNER_JOB completed with result: $CIVM_RUNNER_RESULT"
       i=0
-      while [ "$i" -lt "$((${TART_RUNNER_SECONDS:-0} * 10))" ]; do sleep 0.1; i=$((i + 1)); done
-      exit "${TART_RUNNER_EXIT:-0}"
+      while [ "$i" -lt "$((${CIVM_RUNNER_SECONDS:-0} * 10))" ]; do sleep 0.1; i=$((i + 1)); done
+      exit "${CIVM_RUNNER_EXIT:-0}"
     fi
-    exit "${TART_BOOT_EXIT:-0}" ;;
+    exit "${CIVM_BOOT_EXIT:-0}" ;;
 esac
 exit 0
 EOF
@@ -57,7 +60,7 @@ printf '%s\n' "$@" >"$T_DIR/curl.args"
 cat >"$T_DIR/curl.stdin"
 echo '{}'
 EOF
-chmod +x "$work/tart" "$work/launchctl" "$work/security" "$work/curl"
+chmod +x "$work/civm" "$work/launchctl" "$work/security" "$work/curl"
 
 # The GitHub API, for tests of runner-loop.sh: `reply METHOD PATH <<<JSON` sets the answer to one
 # call; a call without one fails, except DELETE. Every call is written to $T_DIR/api.log.
@@ -76,7 +79,7 @@ stub_api() {
 # A fresh directory with the stand-ins on PATH, and runner-loop.sh's functions loaded with short
 # waits. `sleep` is written down rather than waited, unless REAL_SLEEP is set.
 load_loop() {
-  export TART="$T_DIR/bin/tart"
+  export CIVM="$T_DIR/bin/civm"
   export LOG_DIR="$T_DIR/logs"
   export RETRY_SECONDS=0 BACKOFF_SECONDS=${TEST_BACKOFF:-300} FAILED_FAST_SECONDS=60 CHECK_SECONDS=0 BOOT_TRIES=3 BOOT_WAIT=0
   # shellcheck source=runner-loop.sh
@@ -102,8 +105,8 @@ run_test() {
   case "$name" in *"$only"*) ;; *) return 0 ;; esac
   export T_DIR="$work/$name"
   mkdir -p "$T_DIR/bin" "$T_DIR/api" "$T_DIR/logs" "$T_DIR/home"
-  cp "$work/tart" "$work/launchctl" "$work/security" "$work/curl" "$T_DIR/bin/"
-  touch "$T_DIR/tart.log" "$T_DIR/api.log" "$T_DIR/sleep.log" "$T_DIR/launchctl.log"
+  cp "$work/civm" "$work/launchctl" "$work/security" "$work/curl" "$T_DIR/bin/"
+  touch "$T_DIR/civm.log" "$T_DIR/api.log" "$T_DIR/sleep.log" "$T_DIR/launchctl.log"
   if (PATH="$T_DIR/bin:$PATH" "$name") >"$T_DIR/out.log" 2>&1; then
     passed=$((passed + 1))
     echo "ok   $name"
@@ -112,7 +115,7 @@ run_test() {
     failures="$failures $name"
     echo "FAIL $name"
     sed 's/^/     /' "$T_DIR/out.log"
-    for f in loop.out tart.log api.log sleep.log; do
+    for f in loop.out civm.log api.log sleep.log; do
       [ -s "$T_DIR/$f" ] && { echo "     -- $f"; tail -n 15 "$T_DIR/$f" | sed 's/^/     /'; }
     done
   fi
@@ -228,15 +231,15 @@ test_job_waiting_ignores_a_raum_mac_job_that_already_runs() {
 
 test_clean_leftovers_removes_only_this_slots_vms_and_offline_runners() {
   load_loop
-  export TART_VMS="raum-mac-1-20261219-120000 raum-mac-2-20261219-120000 raum-runner"
+  export CIVM_VMS="raum-mac-1-20261219-120000 raum-mac-2-20261219-120000 raum-runner"
   reply GET "orgs/raumlabs/actions/runners?per_page=100" <<<'{"runners": [
     {"id": 5, "name": "raum-mac-1-a", "status": "offline"},
     {"id": 6, "name": "raum-mac-1-b", "status": "online"},
     {"id": 7, "name": "raum-mac-2-c", "status": "offline"}]}'
   clean_leftovers
-  contains "$T_DIR/tart.log" "delete raum-mac-1-20261219-120000"
-  lacks "$T_DIR/tart.log" "delete raum-mac-2-"
-  lacks "$T_DIR/tart.log" "delete raum-runner"
+  contains "$T_DIR/civm.log" "delete raum-mac-1-20261219-120000"
+  lacks "$T_DIR/civm.log" "delete raum-mac-2-"
+  lacks "$T_DIR/civm.log" "delete raum-runner"
   contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/5"
   lacks "$T_DIR/api.log" "runners/6"
   lacks "$T_DIR/api.log" "runners/7"
@@ -250,10 +253,11 @@ test_run_one_job_runs_the_runner_in_a_new_vm_and_deletes_it() {
   load_loop
   jit_reply
   run_one_job || fail "run_one_job returned $?"
-  contains "$T_DIR/tart.log" "clone raum-runner raum-mac-1-"
-  contains "$T_DIR/tart.log" "run raum-mac-1-"
-  contains "$T_DIR/tart.log" "exec -i raum-mac-1-"
-  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+  contains "$T_DIR/civm.log" "clone raum-runner raum-mac-1-"
+  contains "$T_DIR/civm.log" "--cpu 8 --memory 16384"
+  contains "$T_DIR/civm.log" "run raum-mac-1-"
+  contains "$T_DIR/civm.log" "exec -i raum-mac-1-"
+  contains "$T_DIR/civm.log" "delete raum-mac-1-"
   equals "$(cat "$T_DIR/jit.txt")" JIT-CONFIG
   contains "$T_DIR/api.log" "POST orgs/raumlabs/actions/runners/generate-jitconfig"
   contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/9"
@@ -264,29 +268,29 @@ test_run_one_job_runs_the_runner_in_a_new_vm_and_deletes_it() {
 test_run_one_job_waits_before_the_next_vm_when_the_runner_fails_at_once() {
   load_loop
   jit_reply
-  export TART_RUNNER_EXIT=126
+  export CIVM_RUNNER_EXIT=126
   if run_one_job; then fail "run_one_job succeeded"; fi
-  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+  contains "$T_DIR/civm.log" "delete raum-mac-1-"
   contains "$T_DIR/sleep.log" "sleep 300"
 }
 
 test_run_one_job_gives_the_registration_back_when_clone_fails() {
   load_loop
   jit_reply
-  export TART_CLONE_EXIT=1
+  export CIVM_CLONE_EXIT=1
   if run_one_job; then fail "run_one_job succeeded"; fi
   contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/9"
-  lacks "$T_DIR/tart.log" "run raum-mac-1-"
+  lacks "$T_DIR/civm.log" "run raum-mac-1-"
 }
 
 test_run_one_job_deletes_a_vm_that_never_starts() {
   load_loop
   jit_reply
-  export TART_BOOT_EXIT=1
+  export CIVM_BOOT_EXIT=1
   if run_one_job; then fail "run_one_job succeeded"; fi
-  equals "$(grep -c 'exec raum-mac-1-.* true' "$T_DIR/tart.log")" 3
-  lacks "$T_DIR/tart.log" "exec -i"
-  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+  equals "$(grep -c 'exec raum-mac-1-.* true' "$T_DIR/civm.log")" 3
+  lacks "$T_DIR/civm.log" "exec -i"
+  contains "$T_DIR/civm.log" "delete raum-mac-1-"
   contains "$T_DIR/api.log" "DELETE orgs/raumlabs/actions/runners/9"
 }
 
@@ -294,20 +298,20 @@ test_run_one_job_removes_a_runner_that_gets_no_job() {
   load_loop
   jit_reply
   reply GET "orgs/raumlabs/actions/runners/9" <<<'{"id": 9, "busy": false}'
-  export TART_RUNNER_SECONDS=20 REAL_SLEEP=1
+  export CIVM_RUNNER_SECONDS=20 REAL_SLEEP=1
   IDLE_LIMIT_SECONDS=1 CHECK_SECONDS=1 FAILED_FAST_SECONDS=0
   started=$(date +%s)
   run_one_job >"$T_DIR/loop.out"
   [ $(($(date +%s) - started)) -lt 10 ] || fail "waited for the runner to end by itself"
   contains "$T_DIR/loop.out" "got no job in 1 s; removing it"
-  contains "$T_DIR/tart.log" "delete raum-mac-1-"
+  contains "$T_DIR/civm.log" "delete raum-mac-1-"
 }
 
 test_run_one_job_keeps_a_busy_runner() {
   load_loop
   jit_reply
   reply GET "orgs/raumlabs/actions/runners/9" <<<'{"id": 9, "busy": true}'
-  export TART_RUNNER_SECONDS=2 REAL_SLEEP=1
+  export CIVM_RUNNER_SECONDS=2 REAL_SLEEP=1
   IDLE_LIMIT_SECONDS=1 CHECK_SECONDS=1
   started=$(date +%s)
   run_one_job >"$T_DIR/loop.out" || fail "run_one_job returned $?"
@@ -318,15 +322,57 @@ test_run_one_job_keeps_a_busy_runner() {
 
 # --- settings.sh, install.sh, uninstall.sh --------------------------------------------------------
 
-test_settings_refuses_a_missing_tart() {
-  if (TART=/nonexistent/tart; export TART; source "$root/settings.sh") 2>"$T_DIR/err"; then
-    fail "settings.sh accepted a missing tart"
+test_settings_take_the_apps_values_from_the_environment() {
+  ( CPU=4 MEMORY_MB=8192 SLOTS=2 KEEP_AWAKE=0 REPOS="a b" CIVM="$T_DIR/bin/civm"
+    # shellcheck source=settings.sh
+    source "$root/settings.sh"
+    echo "$CPU $MEMORY_MB $SLOTS $KEEP_AWAKE $REPOS" ) >"$T_DIR/settings.out"
+  equals "$(cat "$T_DIR/settings.out")" "4 8192 2 0 a b"
+  ( CIVM="$T_DIR/bin/civm"; unset CPU MEMORY_MB SLOTS KEEP_AWAKE REPOS
+    # shellcheck source=settings.sh
+    source "$root/settings.sh"
+    echo "$CPU $MEMORY_MB $SLOTS $KEEP_AWAKE [$REPOS]" ) >"$T_DIR/settings.out"
+  equals "$(cat "$T_DIR/settings.out")" "8 16384 1 1 []"
+}
+
+test_run_one_job_writes_the_state_and_the_job_record() {
+  load_loop
+  jit_reply
+  job_repo=typerail job_workflow=iOS job_url=https://github.com/raumlabs/typerail/actions/runs/1
+  export CIVM_RUNNER_JOB=build CIVM_RUNNER_RESULT=Succeeded
+  run_one_job >/dev/null
+  jq -e '.state == "running"' "$LOG_DIR/slot-1.state.json" >/dev/null 2>&1 || jq -e '.state' "$LOG_DIR/slot-1.state.json" >/dev/null || fail "no state file"
+  jq -e 'select(.repo == "typerail" and .workflow == "iOS" and .job == "build" and .exit == 0 and .result == "succeeded")' "$LOG_DIR/jobs.jsonl" >/dev/null || fail "no job record: $(cat "$LOG_DIR/jobs.jsonl" 2>/dev/null)"
+  equals "$job_repo" ""
+}
+
+test_a_failed_job_is_recorded_as_failed_though_the_runner_exits_0() {
+  load_loop
+  jit_reply
+  job_repo=interviewmind job_workflow="Release desktop (dev)"
+  export CIVM_RUNNER_JOB=build CIVM_RUNNER_RESULT=Failed
+  run_one_job >/dev/null
+  jq -e 'select(.exit == 0 and .result == "failed")' "$LOG_DIR/jobs.jsonl" >/dev/null || fail "not recorded as failed: $(cat "$LOG_DIR/jobs.jsonl")"
+}
+
+test_a_runner_that_took_no_job_leaves_no_record() {
+  load_loop
+  jit_reply
+  job_repo=typerail job_workflow=iOS
+  unset CIVM_RUNNER_JOB CIVM_RUNNER_RESULT
+  run_one_job >/dev/null
+  [ ! -s "$LOG_DIR/jobs.jsonl" ] || fail "recorded a job that never ran: $(cat "$LOG_DIR/jobs.jsonl")"
+}
+
+test_settings_refuses_a_missing_civm() {
+  if (CIVM=/nonexistent/civm; export CIVM; source "$root/settings.sh") 2>"$T_DIR/err"; then
+    fail "settings.sh accepted a missing civm"
   fi
-  contains "$T_DIR/err" "tart not found"
+  contains "$T_DIR/err" "civm not found"
 }
 
 test_install_writes_a_launch_agent_per_slot_and_starts_it() {
-  HOME="$T_DIR/home" TART="$T_DIR/bin/tart" bash "$root/install.sh" >/dev/null
+  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" bash "$root/install.sh" >/dev/null
   plist="$T_DIR/home/Library/LaunchAgents/com.raumlabs.ci-runner.1.plist"
   [ -f "$plist" ] || fail "no $plist"
   contains "$plist" "<string>$root/runner-loop.sh</string>"
@@ -337,13 +383,13 @@ test_install_writes_a_launch_agent_per_slot_and_starts_it() {
 }
 
 test_uninstall_stops_the_slots_and_deletes_job_vms_but_not_the_image() {
-  HOME="$T_DIR/home" TART="$T_DIR/bin/tart" bash "$root/install.sh" >/dev/null
-  export TART_VMS="raum-mac-1-20261219-120000 raum-runner"
-  HOME="$T_DIR/home" TART="$T_DIR/bin/tart" bash "$root/uninstall.sh" >/dev/null
+  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" bash "$root/install.sh" >/dev/null
+  export CIVM_VMS="raum-mac-1-20261219-120000 raum-runner"
+  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" bash "$root/uninstall.sh" >/dev/null
   [ ! -e "$T_DIR/home/Library/LaunchAgents/com.raumlabs.ci-runner.1.plist" ] || fail "the plist is still there"
   contains "$T_DIR/launchctl.log" "bootout gui/$(id -u)/com.raumlabs.ci-runner.1"
-  contains "$T_DIR/tart.log" "delete raum-mac-1-20261219-120000"
-  lacks "$T_DIR/tart.log" "delete raum-runner"
+  contains "$T_DIR/civm.log" "delete raum-mac-1-20261219-120000"
+  lacks "$T_DIR/civm.log" "delete raum-runner"
 }
 
 # --- run ------------------------------------------------------------------------------------------

@@ -1,0 +1,251 @@
+import AppKit
+import RunnerCore
+import ServiceManagement
+
+/// Ties it together: every few seconds it reads the runner, the setup, this Mac and the status folder,
+/// moves setup along by itself, keeps the runner as the settings ask, and redraws the menu.
+@MainActor
+final class Controller: ObservableObject {
+    let runner = Runner()
+    let setup = Setup()
+    private let usage = UsageSampler()
+    private let notifier = Notifier()
+    private var menu: StatusMenu?
+    private let settingsWindow = SettingsWindow()
+    private var timer: Timer?
+    private var interval: Double = 0
+    private var lastSetupCheck = Date.distantPast
+    private var tookOver = false
+    private var runnerConfig = ""
+    private var restarting = false
+    /// Run URLs whose failed jobs were sent to run again from the menu or a notification.
+    private var retried: Set<String> = []
+
+    @Published private(set) var tokenPresent = false
+    @Published private(set) var providers: [ProviderEntry] = []
+    @Published private(set) var imageReady = false
+
+    var org: String { setup.settings["ORG"] ?? "raumlabs" }
+    var xcode: String { (setup.settings["BASE_IMAGE"] ?? "").split(separator: ":").last.map { "Xcode \($0)" } ?? "" }
+    var runnerVersion: String { setup.settings["RUNNER_VERSION"] ?? "" }
+
+    func start() {
+        Prefs.register()
+        L.current = { Lang.resolve(Prefs.d.string(forKey: Prefs.language) ?? "system") }
+        applyLoginItem()
+        let menu = StatusMenu()
+        menu.onAction = { [weak self] in self?.perform($0) }
+        menu.onOpen = { [weak self] in self?.tick() }
+        notifier.onAction = { [weak self] in self?.perform($0) }
+        self.menu = menu
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.settingsChanged() }
+        }
+        setup.refresh(force: true)
+        lastSetupCheck = Date()
+        tick()
+        schedule()
+    }
+
+    private func schedule() {
+        let wanted = max(1, Prefs.d.double(forKey: Prefs.usageInterval))
+        guard wanted != interval else { return }
+        interval = wanted
+        timer?.invalidate()
+        let t = Timer(timeInterval: wanted, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.tick() } }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func settingsChanged() {
+        notifier.registerCategories()
+        schedule()
+        applyLoginItem()
+        tick()
+    }
+
+    func tick() {
+        let now = Date()
+        if now.timeIntervalSince(lastSetupCheck) > 30 { setup.refresh(); lastSetupCheck = now }
+        let sample = usage.sample()
+        advanceSetup(freeSpace: sample.diskFree)
+        keepRunner()
+        runner.tick(now: now)
+
+        let slots = runner.states(now: now)
+        let recent = runner.recent(limit: 8)
+        notifier.jobs(recent)
+        let found = StatusFolder.read(now: now)
+        if found != providers { providers = found }
+        if tokenPresent != setup.token { tokenPresent = setup.token }
+        if imageReady != (setup.image == .ready) { imageReady = setup.image == .ready }
+
+        let snapshot = Snapshot(setup: setup.state, runnerEnabled: Prefs.d.bool(forKey: Prefs.runnerEnabled),
+                                runnerAlive: runner.alive || !tookOver, slots: slots, recent: recent,
+                                providers: found, usage: sample, elapsedInBar: Prefs.d.bool(forKey: Prefs.elapsedInBar),
+                                hidden: Prefs.hidden, retried: retried, now: now)
+        let (bar, entries) = MenuModel.build(snapshot)
+        menu?.update(bar: bar, entries: entries)
+        settingsWindow.relabel()
+        notifier.attention(!setup.token && setup.image != .missing, L.pasteTokenToStart)
+    }
+
+    // MARK: Setup and the runner
+
+    /// The runner image comes by itself; a failure waits for the person to try again.
+    private func advanceSetup(freeSpace: UInt64) {
+        guard setup.image == .missing else { return }
+        setup.buildImage(env: Shell.scriptEnvironment(), freeSpace: freeSpace) { [weak self] in self?.tick() }
+    }
+
+    private var wantedConfig: String {
+        let vm = Prefs.vm
+        return "\(Prefs.d.integer(forKey: Prefs.slots)),\(vm.cpu),\(vm.memoryMB),\(Prefs.d.bool(forKey: Prefs.keepAwake))"
+    }
+
+    private func keepRunner() {
+        guard setup.ready, !restarting, !quitting else { return }
+        if !tookOver {
+            tookOver = runner.takeOverLaunchAgents()
+            if !tookOver { return }
+        }
+        let enabled = Prefs.d.bool(forKey: Prefs.runnerEnabled)
+        if enabled, !runner.wanted {
+            launch()
+        } else if !enabled, runner.wanted {
+            restarting = true
+            runner.stop { [weak self] in self?.restarting = false; self?.tick() }
+        } else if enabled, runnerConfig != wantedConfig,
+                  !runner.states(now: Date()).contains(where: \.holdsVM) {
+            // Size or slot changes wait for the running job; then the loops restart with them.
+            restarting = true
+            runner.stop { [weak self] in
+                guard let self else { return }
+                self.restarting = false
+                self.launch()
+            }
+        }
+    }
+
+    private func launch() {
+        let vm = Prefs.vm
+        let slots = min(2, max(1, Prefs.d.integer(forKey: Prefs.slots)))
+        let env = Shell.scriptEnvironment(extra: [
+            "SLOTS": "\(slots)", "CPU": "\(vm.cpu)", "MEMORY_MB": "\(vm.memoryMB)",
+            "KEEP_AWAKE": Prefs.d.bool(forKey: Prefs.keepAwake) ? "1" : "0",
+        ])
+        runner.start(slots: slots, env: env)
+        runnerConfig = wantedConfig
+    }
+
+    func rebuildImage() {
+        setup.buildImage(env: Shell.scriptEnvironment(), freeSpace: usage.freeDisk) { [weak self] in self?.tick() }
+        tick()
+    }
+
+    // MARK: Menu actions
+
+    func perform(_ action: MenuAction) {
+        switch action {
+        case .open(let link): if let url = URL(string: link) { NSWorkspace.shared.open(url) }
+        case let .rerun(repo, runID, url): rerun(repo: repo, runID: runID, url: url)
+        case .pasteToken: pasteToken()
+        case .openTokenPage: NSWorkspace.shared.open(Paths.tokenPage)
+        case .buildImage: rebuildImage()
+        case .startRunner: Prefs.d.set(true, forKey: Prefs.runnerEnabled)
+        case .stopRunner: Prefs.d.set(false, forKey: Prefs.runnerEnabled)
+        case .activityMonitor:
+            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"),
+                                               configuration: NSWorkspace.OpenConfiguration())
+        case let .signal(provider, signal): StatusFolder.signal(provider: provider, signal)
+        case .settings: openSettings()
+        case .quit: NSApp.terminate(nil)
+        }
+        tick()
+    }
+
+    func pasteToken() {
+        setup.pasteToken { [weak self] result in
+            self?.tick()
+            let text: String
+            switch result {
+            case .saved: return
+            case .noToken: text = L.noTokenOnClipboard
+            case .rejected: text = L.tokenRejected
+            case .failed: text = L.tokenNotSaved
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = text
+            alert.addButton(withTitle: L.ok)
+            alert.addButton(withTitle: L.openTokenPage)
+            if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(Paths.tokenPage) }
+        }
+    }
+
+    /// Starts the run's failed jobs again through GitHub, with the runner's token. A token that may
+    /// only read Actions is refused; the person is told so and can re-run from GitHub's page instead.
+    func rerun(repo: String, runID: Int, url: String) {
+        let org = self.org, service = setup.keychainService, account = setup.keychainAccount
+        Task.detached {
+            let token = Shell.run("/usr/bin/security", ["find-generic-password", "-s", service, "-a", account, "-w"])
+                .out.trimmingCharacters(in: .whitespacesAndNewlines)
+            var status: Int?
+            if !token.isEmpty {
+                var request = URLRequest(url: URL(string: "https://api.github.com/repos/\(org)/\(repo)/actions/runs/\(runID)/rerun-failed-jobs")!)
+                request.httpMethod = "POST"
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                status = (try? await URLSession.shared.data(for: request)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+            }
+            let status_ = status
+            await MainActor.run {
+                let status = status_
+                if status == 201 {
+                    self.retried.insert(url)
+                    self.tick()
+                    return
+                }
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                let denied = status == 403 || status == 404
+                alert.messageText = denied ? L.rerunNeedsPermission : L.rerunFailed
+                alert.addButton(withTitle: L.viewOnGitHub)
+                if denied { alert.addButton(withTitle: L.editToken) }
+                alert.addButton(withTitle: L.ok)
+                switch alert.runModal() {
+                case .alertFirstButtonReturn: if let u = URL(string: url) { NSWorkspace.shared.open(u) }
+                case .alertSecondButtonReturn where denied: NSWorkspace.shared.open(Paths.tokenList)
+                default: break
+                }
+            }
+        }
+    }
+
+    func openSettings() {
+        settingsWindow.show(self)
+    }
+
+    func openStatusFolder() {
+        try? FileManager.default.createDirectory(at: Paths.status, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(Paths.status)
+    }
+
+    private func applyLoginItem() {
+        let want = Prefs.d.bool(forKey: Prefs.openAtLogin)
+        let service = SMAppService.mainApp
+        if want, service.status != .enabled { try? service.register() }
+        if !want, service.status == .enabled { try? service.unregister() }
+    }
+
+    /// Quitting stops the runner loops; each removes its VM first.
+    /// Set once the app is quitting, so the next tick does not start the runner it is stopping.
+    private var quitting = false
+
+    func stopForQuit(_ done: @escaping @MainActor () -> Void) {
+        quitting = true
+        timer?.invalidate()
+        guard runner.alive else { done(); return }
+        runner.stop(then: done)
+    }
+}

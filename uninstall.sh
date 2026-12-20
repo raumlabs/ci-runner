@@ -1,6 +1,7 @@
 #!/bin/bash
 # Stops every runner slot, removes their LaunchAgents and deletes any job VM still around.
-# The runner image and the Cirrus image stay; `tart delete raum-runner` and `tart prune` remove them.
+# The runner image and the Cirrus image stay; `civm delete raum-runner` removes the first, and the second is in
+# ~/Library/Application Support/ci-runner/Images.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=settings.sh
@@ -15,8 +16,8 @@ for plist in "$HOME"/Library/LaunchAgents/com.raumlabs.ci-runner.*.plist; do
   echo "stopped $label"
 done
 
-for vm in $("$TART" list --source local --quiet | grep '^raum-mac-' || true); do
-  "$TART" stop "$vm" >/dev/null 2>&1 || true
-  "$TART" delete "$vm"
+for vm in $("$CIVM" list --quiet | grep '^raum-mac-' || true); do
+  "$CIVM" stop "$vm" --timeout 0 >/dev/null 2>&1 || true
+  "$CIVM" delete "$vm"
   echo "deleted $vm"
 done

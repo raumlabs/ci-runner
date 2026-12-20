@@ -55,8 +55,11 @@ typerail의 TypeRailKit 빌드와 CI 테스트를 같은 커밋(69a3d5d), CI의 
 | Mac이 꺼졌을 때 | 작업이 기다림. 급하면 그때만 `runs-on: xcode-27`로 GitHub 러너에서 돌림 |
 | 토큰 | fine-grained, raumlabs 소유, 2027-12-18 만료. 만료 전에 새로 만듦(RAUM-98) |
 
-## Tart
+## VM 도구: Tart 대신 civm (2026-12-19)
 
-- [Tart](https://github.com/openai/tart)는 Cirrus Labs가 만들었고 지금은 openai/tart에 있어요. 라이선스(FSL-1.1-ALv2)상 자기 CI에 쓰는 건 무료예요.
-- Homebrew로 깔려면 탭 신뢰 설정이 필요해서, 공식 GitHub 릴리스 2.43.0(Cirrus Labs 서명, Apple 공증, 체크섬 확인)을 `~/Applications/tart.app`에 뒀어요.
+- 처음에는 [Tart](https://github.com/openai/tart)로 VM을 다뤘어요. 지금은 앱 안의 `civm`(`app/Sources/VMKit`, `app/Sources/civm`)이 Apple 가상화 기능으로 직접 해요. 따로 설치하고 업데이트할 프로그램이 없어져요.
+- 이미지 형식은 Cirrus Labs 것을 그대로 써요. VM 폴더에 `config.json`, `disk.img`, `nvram.bin`이 있고, ghcr.io의 이미지는 설정, 512MiB씩 LZ4로 압축한 디스크 조각, NVRAM으로 나뉘어 있어요. civm은 조각마다 압축을 푼 내용의 digest를 확인해요.
+- VM 안 명령은 SSH로 실행해요. 이미지에는 이 Mac의 ci-runner 키(`~/Library/Application Support/ci-runner/ssh`)가 들어가고, 키가 없는 새 Cirrus 이미지에는 Cirrus 기본 계정(admin)으로 들어가요. VM 주소는 `/var/db/dhcpd_leases`에서 MAC 주소로 찾아요.
+- 복제는 APFS 복제라 즉시 끝나고, 디스크 공간도 VM이 쓴 만큼만 들어요. 다른 VM과 MAC 주소가 겹치면 새로 만들어요.
+- 확인: 같은 이미지에서 부팅해 SSH가 열리기까지 15~19초(Tart와 같음). ghcr.io에서 받은 조각이 Tart가 받은 디스크와 바이트 단위로 같아요.
 - macOS는 한 Mac에서 macOS VM을 동시에 둘까지만 허용해요.

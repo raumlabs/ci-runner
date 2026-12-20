@@ -28,6 +28,8 @@ jobs:
             printf '%-8s %s\n' "$tool" "$(command -v "$tool")"
           done
           test "$(git config --global http.lowSpeedTime)" = 60
+          python3 -c 'import sys; print(sys.version); assert sys.version_info >= (3, 10)'
+          test -n "$CLOUDSDK_PYTHON"
       - name: Nothing from the host Mac or an earlier job
         run: |
           echo "user: $(whoami), home: $HOME"

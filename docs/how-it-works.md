@@ -2,10 +2,10 @@
 
 ## 한 작업이 도는 순서
 
-launchd가 슬롯마다 `runner-loop.sh`를 띄워 두고, 멈추면 다시 띄워요. 슬롯 하나는 이렇게 돌아요.
+ci-runner 앱이 슬롯마다 `runner-loop.sh`를 띄워 두고, 멈추면 30초 뒤 다시 띄워요(앱 없이 쓸 때는 launchd가). 슬롯 하나는 이렇게 돌아요.
 
 ```
-┌─ runner-loop.sh (이 Mac, launchd가 유지) ────────────────────────────────┐
+┌─ runner-loop.sh (이 Mac, ci-runner 앱이 유지) ───────────────────────────┐
 │ 1. 20초마다 GitHub에 묻기: raum-mac 러너를 기다리는 작업이 있나?        │
 │ 2. 있으면 GitHub에서 일회용 러너 등록(JIT config)을 받음                 │
 │ 3. raum-runner 이미지에서 VM 복제 → 켜기 (약 15초)                        │
@@ -53,7 +53,7 @@ Mac mini처럼 늘 켜 두는 전용 Mac으로 옮기면, VM 하나를 늘 켜 �
 ## VM과 이미지
 
 - 이미지는 Cirrus Labs의 `ghcr.io/cirruslabs/macos-golden-gate-xcode:27.2`(macOS 27, Xcode 27.2)에 GitHub Actions 러너를 넣은 `raum-runner`예요. `prepare-image.sh`가 만들어요.
-- 받은 Cirrus 이미지는 `~/.tart/cache`에, `raum-runner`는 `~/.tart/vms`에 있어요(디스크 약 90GB씩, 복제는 APFS 복사라 거의 공간을 안 써요).
+- 받은 Cirrus 이미지는 `~/Library/Application Support/ci-runner/Images`에, `raum-runner`와 작업 VM은 같은 폴더의 `VMs`에 있어요(디스크 약 90GB씩, 복제는 APFS 복사라 거의 공간을 안 써요).
 - 작업 VM은 `raum-runner`를 복제해서 켜요. 복제는 바로 끝나고, 켜는 데 15초쯤 걸려요.
 - VM 하나는 코어 8개, 메모리 16GB예요(`settings.sh`의 `CPU`, `MEMORY_MB`).
 - VM 사용자는 `admin`이고, 러너는 `~/actions-runner`에 있어요.

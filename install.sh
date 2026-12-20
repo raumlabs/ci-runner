@@ -27,7 +27,7 @@ for slot in $(seq 1 "$SLOTS"); do
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    <key>TART</key><string>$TART</string>
+    <key>CIVM</key><string>$CIVM</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

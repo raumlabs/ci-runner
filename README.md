@@ -1,6 +1,6 @@
 # ci-runner
 
-raumlabs GitHub Actions의 macOS 작업을 raumlabs의 Mac 안 VM에서 돌리는 self-hosted 러너예요.
+raumlabs GitHub Actions의 macOS 작업을 raumlabs의 Mac 안 VM에서 돌리는 self-hosted 러너예요. 메뉴 막대 앱 `ci-runner`가 설치부터 러너 관리까지 맡아요.
 
 - 작업마다 새 macOS 27 VM(Xcode 27.2)을 띄우고, 작업이 끝나면 지워요.
 - 작업은 앞선 작업이 남긴 것도, 이 Mac의 파일·키체인도 보지 못해요.
@@ -32,34 +32,48 @@ runs-on: [self-hosted, raum-mac]
 | typerail | `.github/workflows/ios.yml` | iOS 테스트·시뮬레이터 빌드 |
 | talely | `.github/workflows/release-ios.yml` | iPhone 빌드·서명·TestFlight 업로드 |
 | interviewmind | `.github/workflows/release-ios.yml` | iPhone 빌드·서명·업로드 |
+| interviewmind | `.github/workflows/release-desktop-dev.yml` | Mac 데스크톱 dev 빌드·서명·공증 (`desktop-v*-dev` 태그) |
 
 ## 처음 설치
 
 다른 Mac으로 옮길 때도 같은 순서예요.
 
-1. **레포 받기:** `gh repo clone raumlabs/ci-runner`
-2. **Tart 설치:** [Tart](https://github.com/openai/tart) GitHub 릴리스의 `tart.tar.gz`를 받아 체크섬과 서명을 확인하고, 안의 `tart.app`을 `~/Applications`에 둬요. Homebrew(`openai/tools/tart`)로 깔려면 그 탭을 먼저 신뢰로 설정해야 해요.
-3. **토큰을 키체인에 넣기:**
-   - github.com › Settings › Developer settings › Fine-grained tokens에서 만들어요.
+1. **앱 설치:** `gh repo clone raumlabs/ci-runner`, 그다음 `cd ci-runner/app && ./build.sh`. 테스트를 돌리고 `~/Applications/ci-runner.app`에 설치한 뒤 열어요. 메뉴 막대에 고양이가 생겨요.
+2. **앱이 알아서 하는 것:**
+   - VM: 앱 안의 `civm`이 Apple 가상화 기능으로 VM을 복제하고 켜고 지워요. 따로 설치할 프로그램은 없어요.
+   - 러너 이미지: Cirrus 이미지를 ghcr.io에서 받아(약 77GB, 몇 시간 걸릴 수 있어요. 끊기면 받은 데서 이어 받아요) 러너와 이 Mac의 SSH 키를 넣은 `raum-runner` 이미지를 만들어요. 메뉴에 진행률이 보여요. 디스크가 120GB보다 적게 남았으면 시작하지 않아요.
+3. **토큰 붙여넣기:**
+   - github.com › Settings › Developer settings › Fine-grained tokens에서 만들어요(메뉴의 "토큰 만드는 곳 열기").
    - Resource owner: raumlabs
    - Repository access: All repositories
    - 권한: Repository permissions › Actions: Read-only, Organization permissions › Self-hosted runners: Read and write. 코드를 읽거나 푸시할 수는 없어요.
-   - 터미널에서 `security add-generic-password -U -s raumlabs-ci-runner -a github -w`를 실행하면 토큰을 물어요. 거기에 붙여넣어요.
+   - 토큰을 복사하고 메뉴에서 "GitHub 토큰 붙여넣기"를 눌러요. 앱이 GitHub에 맞는 토큰인지 물어본 뒤 키체인에 넣고, 클립보드를 비워요.
 4. **러너 그룹 확인:** raumlabs › Settings › Actions › Runner groups › Default가 Repository access "All repositories", 공개 레포 허용 꺼짐인지 봐요.
-5. **이미지 만들기:** `./prepare-image.sh`. Cirrus 이미지가 이 Mac에 없으면 먼저 받아요(약 77GB, 몇 시간 걸릴 수 있어요). 만든 이미지를 다시 켜서 러너가 들어갔는지 확인한 뒤에만 바꿔 넣어요.
-6. **서비스 켜기:** `./install.sh`. 로그인한 동안 늘 돌고, 멈추면 launchd가 다시 띄워요.
-7. **확인:** `tail -f ~/Library/Logs/raumlabs-ci-runner/slot-1.log`에 `looking in N repos every 20 s`가 나오면 돼요.
+5. **확인:** 메뉴에 "대기 중 · 레포 N개"가 보이면 돼요.
 
-옛 Mac에서는 `./uninstall.sh`로 멈추고, 그 Mac의 키체인에서 토큰을 지워요(`security delete-generic-password -s raumlabs-ci-runner -a github`).
+옛 Mac에서는 메뉴의 "ci-runner 종료"로 끄고(남은 VM을 지우고 꺼져요), 앱을 지우고, 키체인에서 토큰을 지워요(`security delete-generic-password -s raumlabs-ci-runner -a github`).
+
+앱 없이 스크립트만 쓸 수도 있어요. `./prepare-image.sh`로 이미지를 만들고 `./install.sh`로 LaunchAgent를 띄워요. 앱을 켜면 앱이 이 LaunchAgent를 넘겨받아 지워요.
+
+## 메뉴 막대 앱
+
+- **다시 시도:** 실패한 작업을 GitHub에서 다시 돌려요. 토큰에 Actions 쓰기 권한(Read and write)이 있어야 해요. 읽기만 되는 토큰이면 앱이 그렇다고 알려 주고 GitHub 페이지를 열어 줘요.
+
+- **메뉴:** CI 러너(대기 중, 도는 작업과 걸린 시간, 문제), 실패한 작업(하루 안의 마지막 실패와 다시 시도), 최근 작업 3개, 이 Mac(CPU, 메모리, 디스크, VM, 네트워크, 전원). 작업을 누르면 GitHub의 실행이 열려요.
+- **설정:** 언어(시스템 설정, 한국어, English, 日本語), 로그인할 때 열기, 알림(작업 종료, 작업 실패, 확인 필요), 동시에 돌릴 작업 1~2개, VM 크기, 잠자기 막기, 메뉴에 보일 항목, 이미지 다시 만들기.
+- **설정 바꾸기:** 크기나 작업 수를 바꾸면 도는 작업이 끝난 뒤 러너를 그 값으로 다시 띄워요.
+- **다른 프로그램의 상태:** `~/Library/Application Support/ci-runner/Status/<이름>.json`에 상태를 쓰면 메뉴에 칸이 생겨요. 형식은 `app/Sources/RunnerCore/Records.swift`의 `ProviderStatus`에 있어요.
+- **코드:** `app/`. `RunnerCore`는 메뉴 내용과 문구(`Strings.swift`, 언어별), `CIRunner`는 AppKit 앱, `VMKit`과 `civm`은 VM 도구예요. 아이콘 원본은 `app/Icon/`에 있어요(`make-icns.sh`로 `AppIcon.icns`를 만들어요).
 
 ## 테스트
 
 | 무엇 | 어떻게 | 언제 |
 | --- | --- | --- |
 | 스크립트 테스트 | `tests/run.sh` | 스크립트를 바꿀 때마다. push와 PR마다 GitHub Linux 러너에서도 돌아요(`.github/workflows/test.yml`) |
+| 앱 테스트 | `cd app && swift test` | 앱을 바꿀 때마다. `./build.sh`도 먼저 돌려요. 메뉴 내용, 시간·크기 표기, 언어별 문구 |
 | 러너 확인 | `gh workflow run runner-check.yml -R raumlabs/ci-runner` | 이미지를 다시 만든 뒤, 서비스를 바꾼 뒤 |
 
-`tests/run.sh`는 VM을 띄우지 않고 GitHub도 부르지 않아요. tart, GitHub API, 키체인(`security`), curl, launchctl을 대역으로 바꿔 두고, 스크립트가 무엇을 했는지 확인해요. macOS 기본 bash(3.2)와 Linux bash에서 모두 돌아요. `tests/run.sh job_waiting`처럼 이름 일부를 주면 그 테스트만 돌아요.
+`tests/run.sh`는 VM을 띄우지 않고 GitHub도 부르지 않아요. civm, GitHub API, 키체인(`security`), curl, launchctl을 대역으로 바꿔 두고, 스크립트가 무엇을 했는지 확인해요. macOS 기본 bash(3.2)와 Linux bash에서 모두 돌아요. `tests/run.sh job_waiting`처럼 이름 일부를 주면 그 테스트만 돌아요.
 
 - 기다리는 작업 찾기: `raum-mac` 작업만 보고, 진행 중인 실행 안의 대기 작업도 보고, 이미 도는 작업이나 다른 러너용 작업은 무시해요.
 - 레포 목록: 워크플로가 있는 비공개 레포만 고르고, 레포가 많으면 간격을 늘리고, GitHub가 안 될 때는 지난 목록을 써요.
@@ -75,15 +89,14 @@ runs-on: [self-hosted, raum-mac]
 
 | 할 일 | 방법 |
 | --- | --- |
-| 로그 보기 | 서비스: `~/Library/Logs/raumlabs-ci-runner/slot-1.log`, VM마다: 같은 폴더의 `raum-mac-<slot>-<시각>.log` (14일 뒤 지워짐) |
-| 멈추기 | `./uninstall.sh`. 서비스와 남은 VM을 지우고, 이미지는 남겨요 |
-| 다시 켜기 | `./install.sh`. 설정을 바꾼 뒤에도 이걸로 다시 띄워요 |
-| 러너·Xcode 올리기 | `settings.sh`의 `RUNNER_VERSION`과 `RUNNER_SHA256`, 또는 `BASE_IMAGE`를 바꾸고 `./prepare-image.sh`. 서비스는 다음 작업부터 새 이미지를 써요 |
-| 동시에 두 작업 | `settings.sh`의 `SLOTS=2` 후 `./install.sh`. macOS는 VM을 동시에 둘까지 허용해요. 두 VM이 겹치면 메모리를 32GB 잡아요 |
-| 특정 레포만 보기 | `settings.sh`의 `REPOS`에 레포 이름을 적어요. 비워 두면 워크플로가 있는 비공개 레포 전부예요 |
+| 로그 보기 | 슬롯: `~/Library/Logs/raumlabs-ci-runner/slot-1.log`, VM마다: 같은 폴더의 `raum-mac-<slot>-<시각>.log` (14일 뒤 지워짐) |
+| 멈추기·다시 켜기 | 메뉴의 "러너 끄기" / "러너 켜기" |
+| 동시에 두 작업, VM 크기 | 설정 › CI 러너. macOS는 VM을 동시에 둘까지 허용해요. 두 VM이 겹치면 메모리를 32GB 잡아요 |
+| 러너·Xcode 올리기 | `settings.sh`의 `RUNNER_VERSION`과 `RUNNER_SHA256`, 또는 `BASE_IMAGE`를 바꾸고 `app/build.sh`로 앱을 다시 설치한 뒤, 설정 › CI 러너 › 다시 만들기 |
+| 특정 레포만 보기 | `settings.sh`의 `REPOS`에 레포 이름을 적고 `app/build.sh`. 비워 두면 워크플로가 있는 비공개 레포 전부예요 |
+| 앱 고친 뒤 | `app/build.sh`. 도는 앱을 끄고(남은 VM을 지움) 새 앱을 설치해서 열어요 |
 
-- 서비스가 도는 동안 전원에 연결된 Mac은 잠들지 않아요(`caffeinate -s`). 배터리일 때와 덮개를 닫았을 때는 잠들어요.
-- 설정은 모두 `settings.sh`에 있어요. 바꾼 뒤에는 `./install.sh`로 서비스를 다시 띄워요.
+- 러너가 켜져 있는 동안 전원에 연결된 Mac은 잠들지 않아요(`caffeinate -s`, 설정에서 끌 수 있어요). 배터리일 때와 덮개를 닫았을 때는 잠들어요.
 
 ## 지킬 것
 

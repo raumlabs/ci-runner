@@ -11,7 +11,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$here/settings.sh"
 
 # Waits, in seconds. Tests make them short.
-: "${RETRY_SECONDS:=60}"       # after GitHub or tart refused something
+: "${RETRY_SECONDS:=60}"       # after GitHub or civm refused something
 : "${BACKOFF_SECONDS:=300}"    # after a runner that stopped within FAILED_FAST_SECONDS
 : "${FAILED_FAST_SECONDS:=60}"
 : "${CHECK_SECONDS:=15}"       # between looks at a running job
@@ -27,15 +27,70 @@ runner_id=""
 repos=""
 repos_at=0
 interval=$POLL_SECONDS
+# The job a VM is started for, as job_waiting found it, and what the menu bar app is told.
+job_repo=""
+job_workflow=""
+job_url=""
+job_name=""
+job_started=0
+state_file=""
+history_file=""
+state_now=""
+state_since=0
+state_until=0
+state_written=""
 
 init_slot() {
   slot=$1
   prefix="raum-mac-$slot-"
   # The label that picks this runner: the first one that isn't one of GitHub's own.
   label=$(printf '%s' "$LABELS" | tr ',' '\n' | grep -v -E '^(self-hosted|macOS|ARM64|Linux|X64)$' | head -1)
+  state_file="$LOG_DIR/slot-$slot.state.json"
+  history_file="$LOG_DIR/jobs.jsonl"
 }
 
 log() { printf '%s slot %s: %s\n' "$(date '+%F %T')" "$slot" "$*"; }
+
+# What the menu bar app (menubar/) shows: this slot's state, in one JSON file replaced whole. state is watching,
+# starting, running, backoff, error or stopped; message, for error and backoff, is one of no-repos, no-registration,
+# clone-failed, vm-did-not-start, runner-failed-fast. since is when the state began, until when a backoff ends.
+write_state() {
+  local state=$1 message=${2:-} now count json
+  now=$(date +%s)
+  if [ "$state" != "$state_now" ]; then
+    state_now=$state
+    state_since=$now
+  fi
+  # shellcheck disable=SC2086 # one repo per line
+  count=$(printf '%s\n' $repos | grep -c .)
+  json=$(jq -nc --arg slot "$slot" --arg state "$state" --arg message "$message" --argjson pid "$$" \
+    --argjson since "$state_since" --argjson until "$state_until" --argjson repos "$count" --argjson interval "$interval" \
+    --arg repo "$job_repo" --arg workflow "$job_workflow" --arg job "$job_name" --arg url "$job_url" --arg vm "$vm" \
+    '{slot: $slot, state: $state, message: $message, pid: $pid, since: $since, until: $until, repos: $repos,
+      interval: $interval, repo: $repo, workflow: $workflow, job: $job, url: $url, vm: $vm}') || return 0
+  [ "$json" = "$state_written" ] && return 0
+  printf '%s\n' "$json" >"$state_file.tmp" && mv "$state_file.tmp" "$state_file" && state_written=$json
+  return 0
+}
+
+# One line per finished job in jobs.jsonl, the last 200 kept, for the menu bar app's recent jobs.
+record_job() {
+  [ -n "$job_name" ] || return 0   # the runner never took a job, so there is nothing to list
+  # The runner exits 0 whether the job passed or not; its log says how the job ended
+  # ("Job build completed with result: Failed"): succeeded, failed or canceled.
+  local result
+  result=$(sed -n 's/.*completed with result: //p' "$LOG_DIR/$vm.log" 2>/dev/null | tail -1 | tr '[:upper:]' '[:lower:]' | tr -d '\r')
+  [ -n "$result" ] || { [ "$1" -eq 0 ] && result=succeeded || result=failed; }
+  jq -nc --arg slot "$slot" --arg vm "$vm" --arg repo "$job_repo" --arg workflow "$job_workflow" --arg job "$job_name" \
+    --arg url "$job_url" --argjson started "$job_started" --argjson ended "$(date +%s)" --argjson exit "$1" \
+    --arg result "$result" \
+    '{slot: $slot, vm: $vm, repo: $repo, workflow: $workflow, job: $job, url: $url, started: $started, ended: $ended,
+      exit: $exit, result: $result}' >>"$history_file" || return 0
+  if [ "$(wc -l <"$history_file")" -gt 200 ]; then
+    tail -n 200 "$history_file" >"$history_file.tmp" && mv "$history_file.tmp" "$history_file"
+  fi
+  return 0
+}
 
 # GitHub API call. The token is read from the keychain and goes to curl on stdin, so it never
 # shows in a process list.
@@ -83,19 +138,25 @@ refresh_repos() {
   return 0
 }
 
-# True when a job in one of the repos is queued for this runner's label. A run whose first jobs
-# already ran on other runners is in_progress while its macOS job waits, so both states are asked
-# for: two calls per repo, and one more for each unfinished run.
+# True when a job in one of the repos is queued for this runner's label, with job_repo, job_workflow and job_url set to
+# its run. A run whose first jobs already ran on other runners is in_progress while its macOS job waits, so both
+# states are asked for: two calls per repo, and one more for each unfinished run.
 job_waiting() {
-  local repo status run
+  local repo status id name url
   for repo in $repos; do
     for status in queued in_progress; do
-      for run in $(api GET "repos/$ORG/$repo/actions/runs?status=$status&per_page=20&exclude_pull_requests=true" |
-        jq -r '.workflow_runs[].id'); do
-        api GET "repos/$ORG/$repo/actions/runs/$run/jobs?filter=latest&per_page=100" |
+      while IFS=$'\t' read -r id name url; do
+        [ -n "$id" ] || continue
+        if api GET "repos/$ORG/$repo/actions/runs/$id/jobs?filter=latest&per_page=100" |
           jq -e --arg label "$label" '[.jobs[] | select(.status == "queued" and (.labels | index($label)))] | length > 0' \
-            >/dev/null && return 0
-      done
+            >/dev/null; then
+          job_repo=$repo
+          job_workflow=$name
+          job_url=$url
+          return 0
+        fi
+      done < <(api GET "repos/$ORG/$repo/actions/runs?status=$status&per_page=20&exclude_pull_requests=true" |
+        jq -r '.workflow_runs[] | [.id, .name // "", .html_url // ""] | @tsv')
     done
   done
   return 1
@@ -103,9 +164,9 @@ job_waiting() {
 
 remove_vm() {
   [ -n "$vm" ] || return 0
-  "$TART" stop "$vm" >/dev/null 2>&1 || true
+  "$CIVM" stop "$vm" --timeout 0 >/dev/null 2>&1 || true
   [ -n "$runpid" ] && wait "$runpid" 2>/dev/null
-  "$TART" delete "$vm" >/dev/null 2>&1 || log "could not delete $vm"
+  "$CIVM" delete "$vm" >/dev/null 2>&1 || log "could not delete $vm"
   # A runner that never took its job stays registered; one that did has removed itself.
   [ -n "$runner_id" ] && api DELETE "orgs/$ORG/actions/runners/$runner_id" >/dev/null 2>&1
   vm=""
@@ -117,10 +178,10 @@ remove_vm() {
 # VMs and runner registrations this slot left behind when it was stopped hard (power loss, kill -9).
 clean_leftovers() {
   local old
-  for old in $("$TART" list --source local --quiet | grep "^$prefix" || true); do
+  for old in $("$CIVM" list --quiet | grep "^$prefix" || true); do
     log "removing $old, left from before"
-    "$TART" stop "$old" >/dev/null 2>&1 || true
-    "$TART" delete "$old" >/dev/null 2>&1 || true
+    "$CIVM" stop "$old" --timeout 0 >/dev/null 2>&1 || true
+    "$CIVM" delete "$old" >/dev/null 2>&1 || true
   done
   for old in $(api GET "orgs/$ORG/actions/runners?per_page=100" 2>/dev/null |
     jq -r --arg p "$prefix" '.runners[] | select((.name | startswith($p)) and .status == "offline") | .id'); do
@@ -134,41 +195,51 @@ clean_leftovers() {
 run_one_job() {
   local body reply ready execpid waited status
   vm="$prefix$(date +%Y%m%d-%H%M%S)"
+  job_name=""
+  job_started=$(date +%s)
+  state_until=0
+  write_state starting
   body=$(jq -nc --arg name "$vm" --argjson group "$RUNNER_GROUP_ID" --arg labels "$LABELS" \
     '{name: $name, runner_group_id: $group, labels: ($labels | split(",")), work_folder: "_work"}')
   if ! reply=$(api POST "orgs/$ORG/actions/runners/generate-jitconfig" "$body"); then
     log "GitHub gave no runner registration; trying again in $RETRY_SECONDS s"
     vm=""
+    write_state error no-registration
     sleep "$RETRY_SECONDS"
     return 1
   fi
   runner_id=$(printf '%s' "$reply" | jq -r .runner.id)
 
-  if ! "$TART" clone "$IMAGE" "$vm" >/dev/null; then
+  if ! "$CIVM" clone "$IMAGE" "$vm" >/dev/null; then
     log "could not clone $IMAGE; trying again in $RETRY_SECONDS s"
     api DELETE "orgs/$ORG/actions/runners/$runner_id" >/dev/null 2>&1
     vm=""
     runner_id=""
+    write_state error clone-failed
     sleep "$RETRY_SECONDS"
     return 1
   fi
-  "$TART" run "$vm" --no-graphics >/dev/null 2>&1 &
+  # The VM's share of this Mac is set on each clone, so a change to CPU or MEMORY_MB needs no new image.
+  "$CIVM" set "$vm" --cpu "$CPU" --memory "$MEMORY_MB" >/dev/null 2>&1 || log "could not size $vm; it keeps the image's size"
+  "$CIVM" run "$vm" --no-graphics >/dev/null 2>&1 &
   runpid=$!
   ready=""
   for _ in $(seq 1 "$BOOT_TRIES"); do
-    "$TART" exec "$vm" true >/dev/null 2>&1 && { ready=1; break; }
+    "$CIVM" exec "$vm" true >/dev/null 2>&1 && { ready=1; break; }
     sleep "$BOOT_WAIT"
   done
   if [ -z "$ready" ]; then
     log "$vm did not start"
     remove_vm
+    write_state error vm-did-not-start
     return 1
   fi
 
   log "$vm started for a waiting job (runner $runner_id)"
+  write_state running
   # shellcheck disable=SC2016 # $j is expanded in the VM
   printf '%s' "$reply" | jq -r .encoded_jit_config |
-    "$TART" exec -i "$vm" /bin/bash -c 'read -r j; cd ~/actions-runner && exec ./run.sh --jitconfig "$j"' \
+    "$CIVM" exec -i "$vm" /bin/bash -c 'read -r j; cd ~/actions-runner && exec ./run.sh --jitconfig "$j"' \
       >>"$LOG_DIR/$vm.log" 2>&1 &
   execpid=$!
 
@@ -178,6 +249,11 @@ run_one_job() {
   while kill -0 "$execpid" 2>/dev/null; do
     sleep "$CHECK_SECONDS"
     waited=$((waited + CHECK_SECONDS))
+    # The runner names the job it took ("Running job: iOS (...)") once GitHub gives it one.
+    if [ -z "$job_name" ]; then
+      job_name=$(sed -n 's/.*Running job: //p' "$LOG_DIR/$vm.log" 2>/dev/null | head -1)
+      [ -n "$job_name" ] && write_state running
+    fi
     if [ "$waited" -ge "$IDLE_LIMIT_SECONDS" ] &&
       [ "$(api GET "orgs/$ORG/actions/runners/$runner_id" 2>/dev/null | jq -r .busy)" = "false" ]; then
       log "$vm got no job in $IDLE_LIMIT_SECONDS s; removing it"
@@ -188,12 +264,21 @@ run_one_job() {
   wait "$execpid" 2>/dev/null
   status=$?
   log "$vm is done (runner exit $status)"
+  [ -z "$job_name" ] && job_name=$(sed -n 's/.*Running job: //p' "$LOG_DIR/$vm.log" 2>/dev/null | head -1)
+  record_job "$status"
   remove_vm
+  job_repo=""
+  job_workflow=""
+  job_url=""
+  job_name=""
   # A runner that could not run at all (a broken image, say) would otherwise be followed at once by
   # the next VM for the same waiting job, over and over.
   if [ "$status" -ne 0 ] && [ "$waited" -lt "$FAILED_FAST_SECONDS" ]; then
     log "the runner stopped within $FAILED_FAST_SECONDS s; waiting $BACKOFF_SECONDS s before the next VM"
+    state_until=$(($(date +%s) + BACKOFF_SECONDS))
+    write_state backoff runner-failed-fast
     sleep "$BACKOFF_SECONDS"
+    state_until=0
   fi
   return "$status"
 }
@@ -201,6 +286,7 @@ run_one_job() {
 on_stop() {
   log "stopping"
   remove_vm
+  write_state stopped
   exit 0
 }
 
@@ -212,19 +298,23 @@ main() {
 
   # Keep this Mac from sleeping while it is on power and the slot runs, so waiting jobs are seen.
   # On battery it sleeps as usual. The assertion ends with this script.
-  caffeinate -s -w $$ &
+  if [ "$KEEP_AWAKE" = 1 ]; then
+    caffeinate -s -w $$ &
+  fi
 
   clean_leftovers
   log "watching $ORG for jobs that want $label"
   while true; do
     if ! refresh_repos && [ -z "$repos" ]; then
       log "could not list the repos of $ORG; trying again in $RETRY_SECONDS s"
+      write_state error no-repos
       sleep "$RETRY_SECONDS"
       continue
     fi
     if job_waiting; then
       run_one_job
     else
+      write_state watching
       sleep "$interval"
     fi
   done
