@@ -93,7 +93,7 @@ raumlabs에서 이 러너를 쓰는 작업이에요(2026-12-20, 각 레포의 de
 ## 배포
 
 1. `app/VERSION`의 버전을 올려요.
-2. `cd app && ./build.sh --release`: 테스트, 빌드, Developer ID 서명, Apple 공증, 스테이플 후 `app/build/ci-runner-<버전>.zip`을 만들어요. 공증에는 notarytool 키체인 프로필 `ci-runner-notary`가 있어야 해요(`xcrun notarytool store-credentials ci-runner-notary`로 한 번 만들어요).
+2. `cd app && SIGN_IDENTITY="Developer ID Application: Raum Labs Inc (29G58K327S)" ./build.sh --release`: 테스트, 빌드, Developer ID 서명, Apple 공증, 스테이플 후 `app/build/ci-runner-<버전>.zip`을 만들어요. 키체인에 Developer ID가 여럿이면 `SIGN_IDENTITY`가 있어야 해요. 공증에는 notarytool 키체인 프로필 `ci-runner-notary`가 있어야 해요. 이 Mac에는 App Store Connect API 키 "ci-runner notarize"(Developer 권한, Key ID 7X95KPPAVL)로 만들어 뒀고, 다른 Mac에서는 키를 새로 만들어 `xcrun notarytool store-credentials ci-runner-notary --key <p8> --key-id <ID> --issuer <Issuer ID>`로 한 번 넣어요.
 3. `gh release create v<버전> app/build/ci-runner-<버전>.zip -R raumlabs/ci-runner`로 올려요.
 
 ## 운영

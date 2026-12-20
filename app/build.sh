@@ -4,8 +4,9 @@
 #   ./build.sh --no-open  test, build and install only
 #   ./build.sh --release  test, build, sign with a Developer ID, notarize, and zip it as
 #                         build/ci-runner-<version>.zip for a GitHub release (installs nothing)
-# The version is in VERSION. A release takes the signing identity from SIGN_IDENTITY (default: the
-# keychain's first "Developer ID Application" identity) and notarizes with the notarytool keychain
+# The version is in VERSION. A release signs with SIGN_IDENTITY (needed when the keychain holds more
+# than one "Developer ID Application" identity; raumlabs releases use
+# "Developer ID Application: Raum Labs Inc (29G58K327S)") and notarizes with the notarytool keychain
 # profile NOTARY_PROFILE (default ci-runner-notary; make it once with `xcrun notarytool store-credentials`).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -15,9 +16,16 @@ version=$(tr -d '[:space:]' < VERSION)
 build=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 
 if [ "$mode" = --release ]; then
-  identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}
+  identities=$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')
+  identity=${SIGN_IDENTITY:-}
+  if [ -z "$identity" ]; then
+    case "$(printf '%s' "$identities" | grep -c .)" in
+      0) echo "no Developer ID Application identity in the keychain" >&2; exit 1 ;;
+      1) identity=$identities ;;
+      *) printf 'several Developer ID identities; set SIGN_IDENTITY to one of:\n%s\n' "$identities" >&2; exit 1 ;;
+    esac
+  fi
   profile=${NOTARY_PROFILE:-ci-runner-notary}
-  [ -n "$identity" ] || { echo "no Developer ID Application identity in the keychain (or set SIGN_IDENTITY)" >&2; exit 1; }
   xcrun notarytool history --keychain-profile "$profile" >/dev/null 2>&1 ||
     { echo "no notarytool keychain profile \"$profile\": make it with xcrun notarytool store-credentials $profile" >&2; exit 1; }
 else
