@@ -24,6 +24,7 @@ ci-runner is a menu bar app for Apple silicon Macs. It downloads a macOS image w
 - [Configuration](#configuration)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [License](#license)
 
 ## Requirements
 
@@ -260,3 +261,7 @@ These documents are in Korean.
 - [docs/decisions.md](docs/decisions.md): the options compared, VM speed measurements, and other decisions
 - [docs/troubleshooting.md](docs/troubleshooting.md): where to look, and problems met and how they were fixed
 - [docs/raumlabs.md](docs/raumlabs.md): how Raum Labs runs it (label, repositories, token, release signing)
+
+## License
+
+ci-runner is released under the [MIT License](LICENSE).
