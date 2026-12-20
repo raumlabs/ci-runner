@@ -17,7 +17,11 @@ LABELS="self-hosted,macOS,ARM64,$LABEL,xcode-27.2"
 ALLOW_PUBLIC=${ALLOW_PUBLIC:-0}
 # VM and runner names start with NAME_PREFIX-<slot>-, so a slot finds what it left behind, and only that,
 # when several Macs register runners for the same account.
-NAME_PREFIX=${NAME_PREFIX:-ci-$(scutil --get LocalHostName 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-' | cut -c1-16)}
+mac_name() {
+  { scutil --get LocalHostName 2>/dev/null || hostname -s 2>/dev/null || echo mac; } |
+    tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-' | cut -c1-16
+}
+NAME_PREFIX=${NAME_PREFIX:-ci-$(mac_name)}
 
 # Cirrus Labs' macOS 27 image with Xcode 27.2, and the local image every job is cloned from.
 BASE_IMAGE=ghcr.io/cirruslabs/macos-golden-gate-xcode:27.2
