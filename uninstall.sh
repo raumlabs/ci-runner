@@ -16,7 +16,7 @@ for plist in "$HOME"/Library/LaunchAgents/com.raumlabs.ci-runner.*.plist; do
   echo "stopped $label"
 done
 
-for vm in $("$CIVM" list --quiet | grep '^raum-mac-' || true); do
+for vm in $("$CIVM" list --quiet | grep "^$NAME_PREFIX-" || true); do
   "$CIVM" stop "$vm" --timeout 0 >/dev/null 2>&1 || true
   "$CIVM" delete "$vm"
   echo "deleted $vm"

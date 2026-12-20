@@ -4,9 +4,9 @@
 
 | 보고 싶은 것 | 볼 곳 |
 | --- | --- |
-| 러너가 도는지 | 메뉴의 CI 러너 칸. 슬롯 상태는 `~/Library/Logs/raumlabs-ci-runner/slot-1.state.json` |
-| 러너가 무엇을 했는지 | `~/Library/Logs/raumlabs-ci-runner/slot-1.log` |
-| VM 안 러너가 무엇을 했는지 | `~/Library/Logs/raumlabs-ci-runner/raum-mac-1-<시각>.log` |
+| 러너가 도는지 | 메뉴의 CI 러너 칸. 슬롯 상태는 `~/Library/Logs/ci-runner/slot-1.state.json` |
+| 러너가 무엇을 했는지 | `~/Library/Logs/ci-runner/slot-1.log` |
+| VM 안 러너가 무엇을 했는지 | `~/Library/Logs/ci-runner/ci-<Mac 이름>-1-<시각>.log` |
 | 지금 있는 VM | `~/Applications/ci-runner.app/Contents/MacOS/civm list` (아래 `civm`은 이 경로예요) |
 | GitHub에 등록된 러너 | raumlabs › Settings › Actions › Runners |
 | 도는 VM 안 | `civm exec <vm> /bin/bash -c '…'`(admin 계정, SSH). VM 주소는 `civm ip <vm>` |
@@ -21,6 +21,20 @@
 2. Mac이 잠들었거나 앱이 꺼져 있으면 `~/Applications/ci-runner.app`을 열어요. 로그인할 때 열기가 켜져 있으면 로그인하면서 열려요.
 
 ## 겪은 문제
+
+### 작업의 PATH에 Homebrew가 없었어요 (2026-12-19)
+
+- **증상:** Runner check의 도구 단계에서 brew, node, gh가 없고 Python이 시스템 3.9였어요.
+- **원인:** Tart는 VM 안 명령을 Homebrew가 든 PATH로 실행했는데, civm은 SSH로 실행해서 러너가 시스템 기본 PATH로 떴어요. 작업은 러너의 PATH를 물려받아요.
+- **고친 것:** 러너를 띄우기 전에 이미지의 `.path`(로그인 PATH)와 `.env`를 읽어요(`runner-loop.sh`).
+
+### DMG 창 꾸미기가 2분 뒤 실패했어요 (2026-12-19, RAUM-102)
+
+- **증상:** interviewmind 데스크톱 빌드에서 Finder를 다루는 `osascript`가 `AppleEvent timed out (-1712)`로 끝났어요.
+- **원인:** VM 화면에 "sshd-keygen-wrapper wants access to control Finder" 허락 창이 떠 있었어요. 러너는 SSH 세션에서 돌고, 그 세션이 Finder를 처음 다룰 때 macOS가 물어보는데 누를 사람이 없어요. 시스템이나 사용자 TCC.db에 줄을 직접 넣어도 이 Mac의 macOS 27에서는 다시 물어봤어요.
+- **고친 것:** 이미지를 만들 때(`prepare-image.sh`) Finder에 한 번 요청을 보내고, 뜬 허락 창의 "Allow"를 System Events로 눌러요. 그 답이 이미지에 남아서 작업에서는 묻지 않아요. 이미지를 다시 켠 뒤 Finder가 20초 안에 답하는지 확인해요.
+- VM 화면은 `civm exec <vm> /bin/bash -c 'sudo launchctl asuser $(id -u) sudo -u admin screencapture -x /tmp/s.png'`로 찍어 볼 수 있어요.
+
 
 ### 이미지에 러너가 저장되지 않았어요 (2026-12-19)
 
@@ -49,4 +63,4 @@
 
 메뉴에서 "러너 끄기", 설정 › CI 러너 › 다시 만들기로 이미지를 새로 만들고, "러너 켜기"로 다시 켜요.
 
-이미지까지 지우려면 `civm delete raum-runner`, 받은 Cirrus 이미지까지 지우려면 `~/Library/Application Support/ci-runner/Images`를 지워요.
+이미지까지 지우려면 `civm delete ci-runner`, 받은 Cirrus 이미지까지 지우려면 `~/Library/Application Support/ci-runner/Images`를 지워요.

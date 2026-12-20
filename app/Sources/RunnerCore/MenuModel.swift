@@ -22,12 +22,15 @@ public struct Usage: Equatable, Sendable {
 public enum ImageState: Equatable, Sendable { case ready, missing, pulling(Double?), building, failed, noSpace }
 
 public struct SetupState: Equatable, Sendable {
+    /// The GitHub account or organization, empty until one is connected.
+    public var account: String
     public var image: ImageState
+    /// A token for that account is in the keychain.
     public var token: Bool
-    public init(image: ImageState, token: Bool) {
-        self.image = image; self.token = token
+    public init(account: String, image: ImageState, token: Bool) {
+        self.account = account; self.image = image; self.token = token
     }
-    public var ready: Bool { image == .ready && token }
+    public var ready: Bool { !account.isEmpty && image == .ready && token }
 }
 
 public struct ProviderEntry: Equatable, Sendable {
@@ -73,7 +76,7 @@ public enum RowValue: Equatable, Sendable {
 public enum MenuAction: Equatable, Sendable {
     case open(String)
     case rerun(repo: String, runID: Int, url: String)
-    case pasteToken, openTokenPage, buildImage
+    case connectAccount, pasteToken, openTokenPage, buildImage
     case startRunner, stopRunner
     case activityMonitor
     case signal(provider: String, signal: String)
@@ -194,11 +197,16 @@ public enum MenuModel {
             }
         }
 
-        if setup.token {
-            e.append(.item(id: "token", title: L.gitHubToken, value: .check))
+        if setup.account.isEmpty {
+            e.append(.item(id: "account", title: L.connectGitHub, action: .connectAccount, emphasized: true))
         } else {
-            e.append(.item(id: "token", title: L.pasteGitHubToken, action: .pasteToken, emphasized: true))
-            e.append(.item(id: "token-page", title: L.openTokenPage, action: .openTokenPage))
+            e.append(.item(id: "account", title: "GitHub: \(setup.account)", value: .check, action: .connectAccount))
+            if setup.token {
+                e.append(.item(id: "token", title: L.gitHubToken, value: .check))
+            } else {
+                e.append(.item(id: "token", title: L.pasteGitHubToken, action: .pasteToken, emphasized: true))
+                e.append(.item(id: "token-page", title: L.openTokenPage, action: .openTokenPage))
+            }
         }
         e.append(.item(id: "runner", title: L.turnRunnerOn, value: .text(L.waiting)))
         return (e, bar)

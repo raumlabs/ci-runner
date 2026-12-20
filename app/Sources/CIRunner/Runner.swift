@@ -102,10 +102,10 @@ final class Runner {
 
     /// Stops and removes install.sh's LaunchAgents, once no job VM of theirs is running (stopping a slot
     /// mid-job would fail the job). True when none is left.
-    func takeOverLaunchAgents() -> Bool {
+    func takeOverLaunchAgents(image: String) -> Bool {
         let found = agents
         guard !found.isEmpty else { return true }
-        if LocalVMs.list().contains(where: { $0.name.hasPrefix("raum-mac-") && $0.running }) { return false }
+        if LocalVMs.list().contains(where: { $0.name != image && $0.running }) { return false }
         for plist in found {
             let label = plist.deletingPathExtension().lastPathComponent
             Shell.run("/bin/launchctl", ["bootout", "gui/\(getuid())/\(label)"])

@@ -25,12 +25,13 @@ final class Controller: ObservableObject {
     @Published private(set) var providers: [ProviderEntry] = []
     @Published private(set) var imageReady = false
 
-    var org: String { setup.settings["ORG"] ?? "raumlabs" }
+    var owner: String { Prefs.ownerName }
     var xcode: String { (setup.settings["BASE_IMAGE"] ?? "").split(separator: ":").last.map { "Xcode \($0)" } ?? "" }
     var runnerVersion: String { setup.settings["RUNNER_VERSION"] ?? "" }
 
     func start() {
         Prefs.register()
+        Prefs.carryOverEarlierSetup()
         L.current = { Lang.resolve(Prefs.d.string(forKey: Prefs.language) ?? "system") }
         applyLoginItem()
         let menu = StatusMenu()
@@ -100,13 +101,14 @@ final class Controller: ObservableObject {
 
     private var wantedConfig: String {
         let vm = Prefs.vm
-        return "\(Prefs.d.integer(forKey: Prefs.slots)),\(vm.cpu),\(vm.memoryMB),\(Prefs.d.bool(forKey: Prefs.keepAwake))"
+        return "\(Prefs.d.integer(forKey: Prefs.slots)),\(vm.cpu),\(vm.memoryMB),\(Prefs.d.bool(forKey: Prefs.keepAwake)),"
+            + "\(Prefs.ownerName),\(Prefs.isOrganization),\(Prefs.labelName)"
     }
 
     private func keepRunner() {
         guard setup.ready, !restarting, !quitting else { return }
         if !tookOver {
-            tookOver = runner.takeOverLaunchAgents()
+            tookOver = runner.takeOverLaunchAgents(image: setup.imageName)
             if !tookOver { return }
         }
         let enabled = Prefs.d.bool(forKey: Prefs.runnerEnabled)
@@ -149,8 +151,9 @@ final class Controller: ObservableObject {
         switch action {
         case .open(let link): if let url = URL(string: link) { NSWorkspace.shared.open(url) }
         case let .rerun(repo, runID, url): rerun(repo: repo, runID: runID, url: url)
+        case .connectAccount: connectAccount()
         case .pasteToken: pasteToken()
-        case .openTokenPage: NSWorkspace.shared.open(Paths.tokenPage)
+        case .openTokenPage: openTokenPage()
         case .buildImage: rebuildImage()
         case .startRunner: Prefs.d.set(true, forKey: Prefs.runnerEnabled)
         case .stopRunner: Prefs.d.set(false, forKey: Prefs.runnerEnabled)
@@ -172,6 +175,7 @@ final class Controller: ObservableObject {
             case .saved: return
             case .noToken: text = L.noTokenOnClipboard
             case .rejected: text = L.tokenRejected
+            case .doesNotFit: text = L.tokenDoesNotFit(self?.owner ?? "")
             case .failed: text = L.tokenNotSaved
             }
             NSApp.activate(ignoringOtherApps: true)
@@ -179,14 +183,14 @@ final class Controller: ObservableObject {
             alert.messageText = text
             alert.addButton(withTitle: L.ok)
             alert.addButton(withTitle: L.openTokenPage)
-            if alert.runModal() == .alertSecondButtonReturn { NSWorkspace.shared.open(Paths.tokenPage) }
+            if alert.runModal() == .alertSecondButtonReturn { self?.openTokenPage() }
         }
     }
 
     /// Starts the run's failed jobs again through GitHub, with the runner's token. A token that may
     /// only read Actions is refused; the person is told so and can re-run from GitHub's page instead.
     func rerun(repo: String, runID: Int, url: String) {
-        let org = self.org, service = setup.keychainService, account = setup.keychainAccount
+        let org = self.owner, service = setup.keychainService, account = setup.keychainAccount
         Task.detached {
             let token = Shell.run("/usr/bin/security", ["find-generic-password", "-s", service, "-a", account, "-w"])
                 .out.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -220,6 +224,62 @@ final class Controller: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Asks for the GitHub account or organization, and learns from GitHub which of the two it is.
+    func connectAccount() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L.accountPrompt
+        alert.informativeText = L.accountPromptDetail
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = owner
+        field.placeholderString = "octocat"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: L.connect)
+        alert.addButton(withTitle: L.cancel)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }), let url = Paths.gitHubUser(name) else {
+            showMessage(L.accountNotFound(name)); return
+        }
+        Task.detached {
+            var request = URLRequest(url: url)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            let reply = try? await URLSession.shared.data(for: request)
+            let json = reply.flatMap { (try? JSONSerialization.jsonObject(with: $0.0)) as? [String: Any] }
+            let found = (reply?.1 as? HTTPURLResponse)?.statusCode == 200
+            await MainActor.run {
+                guard found, let login = json?["login"] as? String, let type = json?["type"] as? String else {
+                    self.showMessage(L.accountNotFound(name)); return
+                }
+                Prefs.d.set(login, forKey: Prefs.owner)
+                Prefs.d.set(type == "Organization" ? "org" : "user", forKey: Prefs.ownerKind)
+                self.setup.refresh()
+                self.tick()
+                if !self.setup.token { self.openTokenPage() }
+            }
+        }
+    }
+
+    /// Says what to choose for the token, then opens GitHub's page for a new one.
+    func openTokenPage() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = L.createToken(for: owner)
+        alert.informativeText = L.tokenSettings(owner: owner, organization: Prefs.isOrganization)
+        alert.addButton(withTitle: L.openGitHub)
+        alert.addButton(withTitle: L.cancel)
+        if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(Paths.tokenPage) }
+    }
+
+    private func showMessage(_ text: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = text
+        alert.addButton(withTitle: L.ok)
+        alert.runModal()
     }
 
     func openSettings() {

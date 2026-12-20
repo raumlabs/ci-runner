@@ -68,7 +68,7 @@ final class RecordTests: XCTestCase {
 
 final class MenuModelTests: XCTestCase {
     let now = Date(timeIntervalSince1970: 1_797_723_300)
-    let ready = SetupState(image: .ready, token: true)
+    let ready = SetupState(account: "raumlabs", image: .ready, token: true)
 
     func titles(_ entries: [MenuEntry]) -> [String] {
         entries.compactMap {
@@ -85,16 +85,25 @@ final class MenuModelTests: XCTestCase {
     }
 
     func testSetupNeedsTheToken() {
-        let s = Snapshot(setup: SetupState(image: .ready, token: false),
+        let s = Snapshot(setup: SetupState(account: "raumlabs", image: .ready, token: false),
                          runnerEnabled: true, runnerAlive: false, now: now)
         let (bar, e) = MenuModel.build(s)
         XCTAssertEqual(bar, .attention)
-        XCTAssertEqual(titles(e), ["# CI 러너 준비", "러너 이미지", "GitHub 토큰 붙여넣기",
+        XCTAssertEqual(titles(e), ["# CI 러너 준비", "러너 이미지", "GitHub: raumlabs", "GitHub 토큰 붙여넣기",
                                    "토큰 만드는 곳 열기", "러너 켜기", "설정…", "ci-runner 종료"])
     }
 
+    func testSetupStartsWithTheGitHubAccount() {
+        let s = Snapshot(setup: SetupState(account: "", image: .ready, token: false), runnerEnabled: true, runnerAlive: false, now: now)
+        let t = titles(MenuModel.build(s).entries)
+        XCTAssertTrue(t.contains("GitHub 계정 연결…"))
+        XCTAssertFalse(t.contains("GitHub 토큰 붙여넣기"))
+        XCTAssertFalse(SetupState(account: "", image: .ready, token: true).ready)
+        XCTAssertTrue(SetupState(account: "octocat", image: .ready, token: true).ready)
+    }
+
     func testImagePullShowsTheRingInTheBar() {
-        let s = Snapshot(setup: SetupState(image: .pulling(0.41), token: false),
+        let s = Snapshot(setup: SetupState(account: "raumlabs", image: .pulling(0.41), token: false),
                          runnerEnabled: true, runnerAlive: false, now: now)
         let (bar, e) = MenuModel.build(s)
         XCTAssertEqual(bar, .progress(0.41, "41%"))
@@ -222,14 +231,14 @@ final class LanguageTests: XCTestCase {
         XCTAssertEqual(Format.elapsed(72 * 60), "1h 12m")
         XCTAssertEqual(Format.duration(452), "7m 32s")
         XCTAssertEqual(Format.diskFree(512_000_000_000), "512 GB free")
-        let s = Snapshot(setup: SetupState(image: .ready, token: false),
+        let s = Snapshot(setup: SetupState(account: "raumlabs", image: .ready, token: false),
                          runnerEnabled: true, runnerAlive: false, now: Date())
         let titles = MenuModel.build(s).entries.compactMap { e -> String? in
             if case let .item(_, t, _, _, _, _, _) = e { return t }
             if case let .header(t) = e { return "# " + t }
             return nil
         }
-        XCTAssertEqual(titles, ["# Set Up CI Runner", "Runner image", "Paste GitHub Token",
+        XCTAssertEqual(titles, ["# Set Up CI Runner", "Runner image", "GitHub: raumlabs", "Paste GitHub Token",
                                 "Open Token Page", "Turn Runner On", "Settings…", "Quit ci-runner"])
     }
 

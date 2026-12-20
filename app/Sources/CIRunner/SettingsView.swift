@@ -1,6 +1,12 @@
 import RunnerCore
 import SwiftUI
 
+// The settings tabs, laid out as Mac apps' own settings windows are: labels in a right-aligned column,
+// then checkboxes, pop-up menus and push buttons.
+
+/// A column label: "Language:".
+private func column(_ text: String) -> String { text + ":" }
+
 struct GeneralTab: View {
     @AppStorage(Prefs.language) var language = "system"
     @AppStorage(Prefs.openAtLogin) var openAtLogin = true
@@ -14,28 +20,47 @@ struct GeneralTab: View {
         let _ = language   // redraw in the new language as soon as it changes
         Form {
             Section {
-                Picker(L.language, selection: $language) {
+                Picker(column(L.language), selection: $language) {
                     Text(L.systemLanguage).tag("system")
                     Divider()
                     ForEach(Lang.allCases, id: \.self) { Text($0.name).tag($0.rawValue) }
                 }
-                Toggle(L.openAtLogin, isOn: $openAtLogin)
-                Toggle(L.showTimeInBar, isOn: $elapsedInBar)
+                .fixedSize()
+                LabeledContent(column(L.general)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(L.openAtLogin, isOn: $openAtLogin)
+                        Toggle(L.showTimeInBar, isOn: $elapsedInBar)
+                    }
+                }
             }
-            Section(L.notifications) {
-                Toggle(L.jobFinished, isOn: $notifyDone)
-                Toggle(L.jobFailed, isOn: $notifyFailed)
-                Toggle(L.attention, isOn: $notifyAttention)
+            Divider()
+            Section {
+                LabeledContent(column(L.notifications)) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle(L.jobFinished, isOn: $notifyDone)
+                        Toggle(L.jobFailed, isOn: $notifyFailed)
+                        Toggle(L.attention, isOn: $notifyAttention)
+                    }
+                }
             }
-            Section(L.thisMac) {
-                Picker(L.refreshUsage, selection: $usageInterval) {
+            Divider()
+            Section {
+                Picker(column(L.refreshUsage), selection: $usageInterval) {
                     Text(L.every(1)).tag(1.0)
                     Text(L.every(2)).tag(2.0)
                     Text(L.every(5)).tag(5.0)
                 }
+                .fixedSize()
+            }
+            Divider()
+            LabeledContent(column(L.version)) {
+                Text(verbatim: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
+                    .textSelection(.enabled)
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.columns)
+        .toggleStyle(.checkbox)
+        .padding(20)
         .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -47,46 +72,75 @@ struct RunnerTab: View {
     @AppStorage(Prefs.slots) var slots = 1
     @AppStorage(Prefs.vmSize) var vmSize = "8,16384"
     @AppStorage(Prefs.keepAwake) var keepAwake = true
+    @AppStorage(Prefs.owner) var owner = ""
+    @AppStorage(Prefs.ownerKind) var ownerKind = "org"
+    @AppStorage(Prefs.label) var label = "ci-runner"
     @State private var confirmRebuild = false
 
     var body: some View {
         let _ = language
         Form {
-            Section(L.runner) {
-                Toggle(L.runnerEnabled, isOn: $runnerEnabled)
-                Picker(L.jobsAtOnce, selection: $slots) {
+            Section {
+                LabeledContent(column(L.runner)) {
+                    Toggle(L.runnerEnabled, isOn: $runnerEnabled)
+                }
+                Picker(column(L.jobsAtOnce), selection: $slots) {
                     Text(L.count(1)).tag(1)
                     Text(L.count(2)).tag(2)
                 }
-                Picker(L.vmSize, selection: $vmSize) {
+                .fixedSize()
+                Picker(column(L.vmSize), selection: $vmSize) {
                     Text(L.cores(4, gigabytes: 8)).tag("4,8192")
                     Text(L.cores(6, gigabytes: 12)).tag("6,12288")
                     Text(L.cores(8, gigabytes: 16)).tag("8,16384")
                 }
+                .fixedSize()
+                LabeledContent(column(L.power)) {
+                    Toggle(L.preventSleep, isOn: $keepAwake)
+                }
             }
-            Section("GitHub") {
-                LabeledContent(L.organization, value: controller.org)
-                LabeledContent(L.token) {
-                    HStack {
-                        Text(controller.tokenPresent ? L.inKeychain : L.none).foregroundStyle(.secondary)
-                        Button(controller.tokenPresent ? L.replace : L.paste) { controller.pasteToken() }
+            Divider()
+            Section {
+                LabeledContent(column(L.account)) {
+                    HStack(spacing: 8) {
+                        if !owner.isEmpty {
+                            Text("\(owner) (\(ownerKind == "user" ? L.personalKind : L.organizationKind))")
+                        }
+                        Button(owner.isEmpty ? L.connect + "…" : L.replace + "…") { controller.connectAccount() }
+                    }
+                }
+                LabeledContent(column(L.token)) {
+                    HStack(spacing: 8) {
+                        Text(controller.tokenPresent ? L.inKeychain : L.none)
+                        Button(controller.tokenPresent ? L.replace + "…" : L.paste) { controller.pasteToken() }
+                    }
+                }
+                LabeledContent(column(L.workflowLabel)) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        TextField("", text: $label, prompt: Text(verbatim: "ci-runner"))
+                            .labelsHidden()
+                            .frame(width: 180)
+                        Text(verbatim: "runs-on: [self-hosted, \(Prefs.labelName)]")
+                            .font(.system(.callout, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
                 }
             }
-            Section(L.image) {
-                LabeledContent(L.runnerImage) {
-                    HStack {
-                        Text(controller.xcode).foregroundStyle(.secondary)
+            Divider()
+            Section {
+                LabeledContent(column(L.runnerImage)) {
+                    HStack(spacing: 8) {
+                        Text(controller.xcode)
                         Button(L.rebuildEllipsis) { confirmRebuild = true }
                     }
                 }
-                LabeledContent(L.runnerVersion, value: controller.runnerVersion)
-            }
-            Section {
-                Toggle(L.preventSleep, isOn: $keepAwake)
+                LabeledContent(column(L.runnerVersion)) { Text(controller.runnerVersion) }
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.columns)
+        .toggleStyle(.checkbox)
+        .padding(20)
         .fixedSize(horizontal: false, vertical: true)
         .confirmationDialog(L.rebuildQuestion, isPresented: $confirmRebuild) {
             Button(L.rebuild) { controller.rebuildImage() }
@@ -102,18 +156,22 @@ struct ItemsTab: View {
     var body: some View {
         let _ = language
         Form {
-            Section(L.showInMenu) {
-                row(L.ciRunner, id: "ci")
-                row(L.thisMac, id: "mac")
-                ForEach(controller.providers, id: \.id) { p in
-                    row(p.status.title, id: p.id)
+            LabeledContent(column(L.showInMenu)) {
+                VStack(alignment: .leading, spacing: 6) {
+                    row(L.ciRunner, id: "ci")
+                    row(L.thisMac, id: "mac")
+                    ForEach(controller.providers, id: \.id) { p in
+                        row(p.status.title, id: p.id)
+                    }
                 }
             }
-            Section {
+            LabeledContent("") {
                 Button(L.openStatusFolder) { controller.openStatusFolder() }
             }
         }
-        .formStyle(.grouped)
+        .formStyle(.columns)
+        .toggleStyle(.checkbox)
+        .padding(20)
         .fixedSize(horizontal: false, vertical: true)
     }
 

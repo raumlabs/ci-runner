@@ -6,6 +6,10 @@ here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=settings.sh
 source "$here/settings.sh"
 
+if [ -z "$OWNER" ]; then
+  echo "set OWNER (and OWNER_KIND, LABEL) in settings.sh first" >&2
+  exit 1
+fi
 mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents"
 domain="gui/$(id -u)"
 
@@ -28,6 +32,9 @@ for slot in $(seq 1 "$SLOTS"); do
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>CIVM</key><string>$CIVM</string>
+    <key>OWNER</key><string>$OWNER</string>
+    <key>OWNER_KIND</key><string>$OWNER_KIND</string>
+    <key>LABEL</key><string>$LABEL</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

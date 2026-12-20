@@ -80,6 +80,7 @@ stub_api() {
 # waits. `sleep` is written down rather than waited, unless REAL_SLEEP is set.
 load_loop() {
   export CIVM="$T_DIR/bin/civm"
+  export OWNER=raumlabs OWNER_KIND=${TEST_KIND:-org} LABEL=raum-mac NAME_PREFIX=raum-mac IMAGE=raum-runner
   export LOG_DIR="$T_DIR/logs"
   export RETRY_SECONDS=0 BACKOFF_SECONDS=${TEST_BACKOFF:-300} FAILED_FAST_SECONDS=60 CHECK_SECONDS=0 BOOT_TRIES=3 BOOT_WAIT=0
   # shellcheck source=runner-loop.sh
@@ -161,6 +162,52 @@ test_refresh_repos_takes_private_repos_that_have_a_workflow() {
   equals "$repos" app
   equals "$interval" 20
   lacks "$T_DIR/api.log" "repos/raumlabs/old/"
+}
+
+test_refresh_repos_of_a_personal_account_takes_its_own_private_repos() {
+  TEST_KIND=user load_loop
+  reply GET "user/repos?affiliation=owner&visibility=private&per_page=100&page=1" <<<'[
+    {"name": "app", "archived": false, "private": true, "owner": {"login": "RaumLabs"}},
+    {"name": "site", "archived": false, "private": false, "owner": {"login": "raumlabs"}},
+    {"name": "fork", "archived": false, "private": true, "owner": {"login": "someone"}}]'
+  reply GET "repos/raumlabs/app/actions/workflows?per_page=1" <<<'{"total_count": 1}'
+  refresh_repos || fail "refresh_repos failed"
+  equals "$repos" app
+  lacks "$T_DIR/api.log" "repos/raumlabs/site/"
+  lacks "$T_DIR/api.log" "repos/raumlabs/fork/"
+}
+
+test_a_personal_account_registers_the_runner_on_the_jobs_repo() {
+  TEST_KIND=user load_loop
+  reply POST "repos/raumlabs/app/actions/runners/generate-jitconfig" <<<'{"runner": {"id": 9}, "encoded_jit_config": "JIT-CONFIG"}'
+  job_repo=app job_workflow=iOS
+  run_one_job >/dev/null || fail "run_one_job returned $?"
+  contains "$T_DIR/api.log" "POST repos/raumlabs/app/actions/runners/generate-jitconfig"
+  contains "$T_DIR/api.log" "DELETE repos/raumlabs/app/actions/runners/9"
+  lacks "$T_DIR/api.log" "orgs/"
+}
+
+test_a_personal_accounts_leftover_runners_are_found_on_its_repos() {
+  TEST_KIND=user load_loop
+  repos="app web"
+  reply GET "repos/raumlabs/app/actions/runners?per_page=100" <<<'{"runners": [{"id": 5, "name": "raum-mac-1-a", "status": "offline"}]}'
+  reply GET "repos/raumlabs/web/actions/runners?per_page=100" <<<'{"runners": [{"id": 6, "name": "raum-mac-2-b", "status": "offline"}]}'
+  clean_leftovers
+  contains "$T_DIR/api.log" "DELETE repos/raumlabs/app/actions/runners/5"
+  lacks "$T_DIR/api.log" "runners/6"
+}
+
+test_without_github_the_slot_says_so_and_waits_a_minute() {
+  load_loop
+  RETRY_SECONDS=60
+  if github_reachable >"$T_DIR/loop.out"; then fail "GitHub counted as reachable"; fi
+  jq -e '.state == "error" and .message == "no-network"' "$LOG_DIR/slot-1.state.json" >/dev/null || fail "state: $(cat "$LOG_DIR/slot-1.state.json")"
+  contains "$T_DIR/sleep.log" "sleep 60"
+  github_reachable >>"$T_DIR/loop.out" || true
+  equals "$(grep -c "can't be reached" "$T_DIR/loop.out")" 1
+  reply GET rate_limit <<<'{}'
+  github_reachable >>"$T_DIR/loop.out" || fail "GitHub not reachable with an answer"
+  contains "$T_DIR/loop.out" "reached again"
 }
 
 test_refresh_repos_looks_less_often_when_there_are_many_repos() {
@@ -372,20 +419,29 @@ test_settings_refuses_a_missing_civm() {
 }
 
 test_install_writes_a_launch_agent_per_slot_and_starts_it() {
-  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" bash "$root/install.sh" >/dev/null
+  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" OWNER=raumlabs LABEL=raum-mac bash "$root/install.sh" >/dev/null
   plist="$T_DIR/home/Library/LaunchAgents/com.raumlabs.ci-runner.1.plist"
   [ -f "$plist" ] || fail "no $plist"
   contains "$plist" "<string>$root/runner-loop.sh</string>"
   contains "$plist" "<key>KeepAlive</key><true/>"
-  contains "$plist" "<string>$T_DIR/home/Library/Logs/raumlabs-ci-runner/slot-1.log</string>"
+  contains "$plist" "<string>$T_DIR/home/Library/Logs/ci-runner/slot-1.log</string>"
+  contains "$plist" "<key>OWNER</key><string>raumlabs</string>"
+  contains "$plist" "<key>LABEL</key><string>raum-mac</string>"
   contains "$T_DIR/launchctl.log" "bootstrap gui/$(id -u) $plist"
   if command -v plutil >/dev/null; then plutil -lint "$plist" >/dev/null || fail "plist is not valid"; fi
 }
 
+test_install_wants_an_account() {
+  if HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" OWNER="" bash "$root/install.sh" 2>"$T_DIR/err"; then
+    fail "install.sh ran without OWNER"
+  fi
+  contains "$T_DIR/err" "set OWNER"
+}
+
 test_uninstall_stops_the_slots_and_deletes_job_vms_but_not_the_image() {
-  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" bash "$root/install.sh" >/dev/null
+  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" OWNER=raumlabs bash "$root/install.sh" >/dev/null
   export CIVM_VMS="raum-mac-1-20261219-120000 raum-runner"
-  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" bash "$root/uninstall.sh" >/dev/null
+  HOME="$T_DIR/home" CIVM="$T_DIR/bin/civm" NAME_PREFIX=raum-mac bash "$root/uninstall.sh" >/dev/null
   [ ! -e "$T_DIR/home/Library/LaunchAgents/com.raumlabs.ci-runner.1.plist" ] || fail "the plist is still there"
   contains "$T_DIR/launchctl.log" "bootout gui/$(id -u)/com.raumlabs.ci-runner.1"
   contains "$T_DIR/civm.log" "delete raum-mac-1-20261219-120000"

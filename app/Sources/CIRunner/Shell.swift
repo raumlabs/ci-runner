@@ -42,6 +42,11 @@ enum Shell {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         env["CIVM"] = Paths.civm.path
+        env["OWNER"] = Prefs.ownerName
+        env["OWNER_KIND"] = Prefs.isOrganization ? "org" : "user"
+        env["LABEL"] = Prefs.labelName
+        env["KEYCHAIN_SERVICE"] = Prefs.d.string(forKey: Prefs.keychainService) ?? "ci-runner"
+        env["KEYCHAIN_ACCOUNT"] = Prefs.d.string(forKey: Prefs.keychainAccount) ?? "github"
         env["LOG_DIR"] = Paths.logs.path
         for (k, v) in extra { env[k] = v }
         return env

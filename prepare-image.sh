@@ -69,6 +69,23 @@ set -euo pipefail
 bash -lc 'printf "%s\n" "$PATH"' > ~/actions-runner/.path
 printf 'CLOUDSDK_PYTHON=/opt/homebrew/bin/python3\nLANG=en_US.UTF-8\n' > ~/actions-runner/.env
 VM
+# Jobs that lay out a DMG window drive Finder with AppleScript. The first time this Mac's SSH session
+# (which runs the runner) sends Finder an Apple event, macOS asks on screen whether to allow it, and in a
+# job nobody can answer. So it is asked and answered here, through System Events, which the image already
+# lets the session control; macOS keeps the answer in the image.
+"$CIVM" exec -i "$building" /bin/bash -s <<'VM'
+set -uo pipefail
+osascript -e 'tell application "Finder" to get name of startup disk' >/tmp/finder.out 2>&1 &
+asked=$!
+for _ in $(seq 1 30); do
+  kill -0 "$asked" 2>/dev/null || break
+  osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' \
+    >/dev/null 2>&1 && break
+  sleep 2
+done
+wait "$asked"
+if grep -q 'error' /tmp/finder.out; then echo "Finder did not answer: $(cat /tmp/finder.out)" >&2; exit 1; fi
+VM
 stop_vm
 
 # Started again from its disk, the image must take this Mac's key and have the runner and the git
@@ -85,6 +102,8 @@ set -euo pipefail
 grep -q /opt/homebrew/bin ~/actions-runner/.path
 PATH="$(cat ~/actions-runner/.path)" python3 -c 'import sys; assert sys.version_info >= (3, 10)'
 grep -q '^CLOUDSDK_PYTHON=' ~/actions-runner/.env
+# Finder answers at once: no permission prompt is waiting (it would hold the event for 2 minutes).
+perl -e 'alarm 20; exec @ARGV' osascript -e 'tell application "Finder" to get name of startup disk' >/dev/null
 VM
 stop_vm
 trap - EXIT

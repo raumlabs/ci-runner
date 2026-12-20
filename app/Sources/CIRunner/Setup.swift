@@ -30,9 +30,9 @@ final class Setup {
         settings = Setup.readSettings()
     }
 
-    var ready: Bool { SetupState(image: image, token: token).ready }
-    var state: SetupState { SetupState(image: image, token: token) }
-    var imageName: String { settings["IMAGE"] ?? "raum-runner" }
+    var ready: Bool { state.ready }
+    var state: SetupState { SetupState(account: Prefs.ownerName, image: image, token: token) }
+    var imageName: String { settings["IMAGE"] ?? "ci-runner" }
 
     /// settings.sh's plain NAME=value lines, for what the settings window shows.
     static func readSettings() -> [String: String] {
@@ -52,7 +52,10 @@ final class Setup {
     // MARK: Checking
 
     func refresh(force: Bool = false) {
-        token = Shell.run("/usr/bin/security", ["find-generic-password", "-s", keychainService, "-a", keychainAccount]).status == 0
+        // A token counts once it was checked against the account now connected.
+        let stored = Shell.run("/usr/bin/security", ["find-generic-password", "-s", keychainService, "-a", keychainAccount]).status == 0
+        token = stored && !Prefs.ownerName.isEmpty
+            && Prefs.d.string(forKey: Prefs.tokenOwner)?.lowercased() == Prefs.ownerName.lowercased()
 
         let busy: Bool = { if case .pulling = image { return true }; return image == .building }()
         if !busy, force || image != .ready || Date().timeIntervalSince(imageChecked) > 300 {
@@ -63,8 +66,8 @@ final class Setup {
         }
     }
 
-    var keychainService: String { settings["KEYCHAIN_SERVICE"] ?? "raumlabs-ci-runner" }
-    var keychainAccount: String { settings["KEYCHAIN_ACCOUNT"] ?? "github" }
+    var keychainService: String { Prefs.d.string(forKey: Prefs.keychainService) ?? "ci-runner" }
+    var keychainAccount: String { Prefs.d.string(forKey: Prefs.keychainAccount) ?? "github" }
 
     // MARK: The runner image
 
@@ -131,35 +134,58 @@ final class Setup {
 
     // MARK: The token
 
-    enum PasteResult { case saved, noToken, rejected, failed }
+    enum PasteResult { case saved, noToken, rejected, doesNotFit, failed }
 
-    /// Takes a GitHub token from the clipboard, checks with GitHub that it can see the org's runners,
-    /// and stores it in the login keychain through `security` (on its stdin, never its arguments).
-    /// The clipboard is cleared afterwards if it still holds the token.
+    /// Takes a GitHub token from the clipboard, checks with GitHub that it can manage runners for the
+    /// connected account (an organization's runners, or a personal account's repos' runners), and stores
+    /// it in the login keychain through `security` (on its stdin, never its arguments). The clipboard is
+    /// cleared afterwards if it still holds the token.
     func pasteToken(done: @escaping @MainActor (PasteResult) -> Void) {
         let board = NSPasteboard.general
         let change = board.changeCount
         let text = (board.string(forType: .string) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.wholeMatch(of: #/(github_pat_|ghp_)[A-Za-z0-9_]{20,}/#) != nil else { done(.noToken); return }
-        let org = settings["ORG"] ?? "raumlabs"
+        let owner = Prefs.ownerName, organization = Prefs.isOrganization
         let service = keychainService, account = keychainAccount
         Task.detached {
-            var request = URLRequest(url: URL(string: "https://api.github.com/orgs/\(org)/actions/runners?per_page=1")!)
-            request.setValue("Bearer \(text)", forHTTPHeaderField: "Authorization")
-            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            let status = (try? await URLSession.shared.data(for: request))
-                .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
-            guard status == 200 else {
-                await MainActor.run { done(status == nil ? .failed : .rejected) }
-                return
-            }
+            let result = await Setup.check(token: text, owner: owner, organization: organization)
+            guard result == .saved else { await MainActor.run { done(result) }; return }
             let stored = Shell.run("/usr/bin/security", ["add-generic-password", "-U", "-s", service, "-a", account, "-w"],
                                    stdin: "\(text)\n\(text)\n").status == 0
             await MainActor.run {
-                if stored, board.changeCount == change { board.clearContents() }
+                if stored {
+                    Prefs.d.set(owner, forKey: Prefs.tokenOwner)
+                    if board.changeCount == change { board.clearContents() }
+                }
                 self.refresh()
                 done(stored ? .saved : .failed)
             }
         }
+    }
+
+    /// Whether `token` may manage runners for `owner`: an organization's runner list must open; for a
+    /// personal account the token must be the account's own and open a private repo's runner list.
+    nonisolated static func check(token: String, owner: String, organization: Bool) async -> PasteResult {
+        func get(_ path: String) async -> (Int, Data)? {
+            var request = URLRequest(url: URL(string: "https://api.github.com/\(path)")!)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  let status = (response as? HTTPURLResponse)?.statusCode else { return nil }
+            return (status, data)
+        }
+        guard let me = await get("user") else { return .failed }
+        guard me.0 == 200 else { return .rejected }
+        if organization {
+            guard let runners = await get("orgs/\(owner)/actions/runners?per_page=1") else { return .failed }
+            return runners.0 == 200 ? .saved : .doesNotFit
+        }
+        let login = ((try? JSONSerialization.jsonObject(with: me.1)) as? [String: Any])?["login"] as? String ?? ""
+        guard login.lowercased() == owner.lowercased() else { return .doesNotFit }
+        guard let repos = await get("user/repos?affiliation=owner&visibility=private&per_page=1"), repos.0 == 200 else { return .doesNotFit }
+        let first = ((try? JSONSerialization.jsonObject(with: repos.1)) as? [[String: Any]])?.first?["name"] as? String
+        guard let repo = first else { return .saved }
+        guard let runners = await get("repos/\(owner)/\(repo)/actions/runners?per_page=1") else { return .failed }
+        return runners.0 == 200 ? .saved : .doesNotFit
     }
 }

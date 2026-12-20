@@ -1,5 +1,5 @@
 #!/bin/bash
-# One runner slot. It waits until a job in the org's repos is waiting for a raum-mac runner, then asks
+# One runner slot. It waits until a job in OWNER's repos is waiting for a runner with LABEL, then asks
 # GitHub for a single-use (JIT) runner, clones a fresh VM from the runner image, runs that runner in
 # it until it has done one job, and deletes the VM. A job sees nothing an earlier job left, and
 # nothing on this Mac outside its VM. No VM runs while no job needs one.
@@ -24,6 +24,7 @@ label=""
 vm=""
 runpid=""
 runner_id=""
+runners=""          # where this slot's runner is registered: the org's runners, or the job's repo's
 repos=""
 repos_at=0
 interval=$POLL_SECONDS
@@ -42,9 +43,8 @@ state_written=""
 
 init_slot() {
   slot=$1
-  prefix="raum-mac-$slot-"
-  # The label that picks this runner: the first one that isn't one of GitHub's own.
-  label=$(printf '%s' "$LABELS" | tr ',' '\n' | grep -v -E '^(self-hosted|macOS|ARM64|Linux|X64)$' | head -1)
+  prefix="$NAME_PREFIX-$slot-"
+  label=$LABEL
   state_file="$LOG_DIR/slot-$slot.state.json"
   history_file="$LOG_DIR/jobs.jsonl"
 }
@@ -52,8 +52,8 @@ init_slot() {
 log() { printf '%s slot %s: %s\n' "$(date '+%F %T')" "$slot" "$*"; }
 
 # What the menu bar app (menubar/) shows: this slot's state, in one JSON file replaced whole. state is watching,
-# starting, running, backoff, error or stopped; message, for error and backoff, is one of no-repos, no-registration,
-# clone-failed, vm-did-not-start, runner-failed-fast. since is when the state began, until when a backoff ends.
+# starting, running, backoff, error or stopped; message, for error and backoff, is one of no-owner, no-network, no-repos,
+# no-registration, clone-failed, vm-did-not-start, runner-failed-fast. since is when the state began, until when a backoff ends.
 write_state() {
   local state=$1 message=${2:-} now count json
   now=$(date +%s)
@@ -106,23 +106,42 @@ api() {
       ${body:+-d "$body"} "https://api.github.com/$path"
 }
 
-# The repos to look in (REPOS, or the org's private repos that have a workflow) and how long to wait
+# Where runners for a job in `repo` are registered: the organization's runners, or the repo's own on a
+# personal account.
+runners_path() {
+  if [ "$OWNER_KIND" = user ]; then printf 'repos/%s/%s/actions/runners' "$OWNER" "$1"
+  else printf 'orgs/%s/actions/runners' "$OWNER"; fi
+}
+
+# OWNER's repos, a page at a time: an organization's, or those a personal account owns.
+repos_page() {
+  local page=$1
+  if [ "$OWNER_KIND" = user ]; then
+    api GET "user/repos?affiliation=owner&visibility=$([ "$ALLOW_PUBLIC" = 1 ] && echo all || echo private)&per_page=100&page=$page"
+  else
+    api GET "orgs/$OWNER/repos?type=$([ "$ALLOW_PUBLIC" = 1 ] && echo all || echo private)&per_page=100&page=$page"
+  fi
+}
+
+# The repos to look in (REPOS, or OWNER's private repos that have a workflow) and how long to wait
 # between looks. Found again every REPO_REFRESH_SECONDS; if GitHub can't be asked, the last list stays.
 refresh_repos() {
-  local now found="" names page=1 r n count
+  local now found="" listed names page=1 r n count
   now=$(date +%s)
   [ -n "$repos" ] && [ $((now - repos_at)) -lt "$REPO_REFRESH_SECONDS" ] && return 0
   if [ -n "$REPOS" ]; then
     found=$REPOS
   else
     while :; do
-      names=$(api GET "orgs/$ORG/repos?type=private&per_page=100&page=$page" |
-        jq -r '.[] | select(.archived | not) | .name') || return 1
+      listed=$(repos_page "$page") || return 1
+      names=$(printf '%s' "$listed" | jq -r --arg owner "$OWNER" --arg public "$ALLOW_PUBLIC" \
+        '.[] | select((.archived | not) and (.private or $public == "1")
+          and ((.owner.login // $owner) | ascii_downcase) == ($owner | ascii_downcase)) | .name') || return 1
       for r in $names; do
-        n=$(api GET "repos/$ORG/$r/actions/workflows?per_page=1" | jq -r '.total_count') || return 1
+        n=$(api GET "repos/$OWNER/$r/actions/workflows?per_page=1" | jq -r '.total_count') || return 1
         [ "${n:-0}" -gt 0 ] && found="$found $r"
       done
-      [ "$(printf '%s\n' "$names" | grep -c .)" -lt 100 ] && break
+      [ "$(printf '%s' "$listed" | jq length)" -lt 100 ] && break
       page=$((page + 1))
     done
     found=${found# }
@@ -147,7 +166,7 @@ job_waiting() {
     for status in queued in_progress; do
       while IFS=$'\t' read -r id name url; do
         [ -n "$id" ] || continue
-        if api GET "repos/$ORG/$repo/actions/runs/$id/jobs?filter=latest&per_page=100" |
+        if api GET "repos/$OWNER/$repo/actions/runs/$id/jobs?filter=latest&per_page=100" |
           jq -e --arg label "$label" '[.jobs[] | select(.status == "queued" and (.labels | index($label)))] | length > 0' \
             >/dev/null; then
           job_repo=$repo
@@ -155,7 +174,7 @@ job_waiting() {
           job_url=$url
           return 0
         fi
-      done < <(api GET "repos/$ORG/$repo/actions/runs?status=$status&per_page=20&exclude_pull_requests=true" |
+      done < <(api GET "repos/$OWNER/$repo/actions/runs?status=$status&per_page=20&exclude_pull_requests=true" |
         jq -r '.workflow_runs[] | [.id, .name // "", .html_url // ""] | @tsv')
     done
   done
@@ -168,25 +187,35 @@ remove_vm() {
   [ -n "$runpid" ] && wait "$runpid" 2>/dev/null
   "$CIVM" delete "$vm" >/dev/null 2>&1 || log "could not delete $vm"
   # A runner that never took its job stays registered; one that did has removed itself.
-  [ -n "$runner_id" ] && api DELETE "orgs/$ORG/actions/runners/$runner_id" >/dev/null 2>&1
+  [ -n "$runner_id" ] && api DELETE "$runners/$runner_id" >/dev/null 2>&1
   vm=""
   runpid=""
   runner_id=""
+  runners=""
   return 0
 }
 
 # VMs and runner registrations this slot left behind when it was stopped hard (power loss, kill -9).
+# A personal account's runners are on its repos, so those are looked at once the repos are known.
 clean_leftovers() {
-  local old
+  local old path paths r
   for old in $("$CIVM" list --quiet | grep "^$prefix" || true); do
     log "removing $old, left from before"
     "$CIVM" stop "$old" --timeout 0 >/dev/null 2>&1 || true
     "$CIVM" delete "$old" >/dev/null 2>&1 || true
   done
-  for old in $(api GET "orgs/$ORG/actions/runners?per_page=100" 2>/dev/null |
-    jq -r --arg p "$prefix" '.runners[] | select((.name | startswith($p)) and .status == "offline") | .id'); do
-    log "removing runner registration $old, left from before"
-    api DELETE "orgs/$ORG/actions/runners/$old" >/dev/null 2>&1 || true
+  if [ "$OWNER_KIND" = user ]; then
+    paths=""
+    for r in $repos; do paths="$paths $(runners_path "$r")"; done
+  else
+    paths=$(runners_path "")
+  fi
+  for path in $paths; do
+    for old in $(api GET "$path?per_page=100" 2>/dev/null |
+      jq -r --arg p "$prefix" '.runners[] | select((.name | startswith($p)) and .status == "offline") | .id'); do
+      log "removing runner registration $old, left from before"
+      api DELETE "$path/$old" >/dev/null 2>&1 || true
+    done
   done
 }
 
@@ -201,7 +230,8 @@ run_one_job() {
   write_state starting
   body=$(jq -nc --arg name "$vm" --argjson group "$RUNNER_GROUP_ID" --arg labels "$LABELS" \
     '{name: $name, runner_group_id: $group, labels: ($labels | split(",")), work_folder: "_work"}')
-  if ! reply=$(api POST "orgs/$ORG/actions/runners/generate-jitconfig" "$body"); then
+  runners=$(runners_path "$job_repo")
+  if ! reply=$(api POST "$runners/generate-jitconfig" "$body"); then
     log "GitHub gave no runner registration; trying again in $RETRY_SECONDS s"
     vm=""
     write_state error no-registration
@@ -212,7 +242,7 @@ run_one_job() {
 
   if ! "$CIVM" clone "$IMAGE" "$vm" >/dev/null; then
     log "could not clone $IMAGE; trying again in $RETRY_SECONDS s"
-    api DELETE "orgs/$ORG/actions/runners/$runner_id" >/dev/null 2>&1
+    api DELETE "$runners/$runner_id" >/dev/null 2>&1
     vm=""
     runner_id=""
     write_state error clone-failed
@@ -237,9 +267,14 @@ run_one_job() {
 
   log "$vm started for a waiting job (runner $runner_id)"
   write_state running
-  # shellcheck disable=SC2016 # $j is expanded in the VM
+  # The runner starts with the image's login PATH (.path, Homebrew first) and .env, as jobs then get
+  # them: over SSH it would otherwise start with the system's bare PATH.
+  # shellcheck disable=SC2016 # $j and the rest are expanded in the VM
   printf '%s' "$reply" | jq -r .encoded_jit_config |
-    "$CIVM" exec -i "$vm" /bin/bash -c 'read -r j; cd ~/actions-runner && exec ./run.sh --jitconfig "$j"' \
+    "$CIVM" exec -i "$vm" /bin/bash -c 'read -r j; cd ~/actions-runner || exit 1
+      [ -s .path ] && PATH=$(cat .path) && export PATH
+      [ -s .env ] && set -a && . ./.env && set +a
+      exec ./run.sh --jitconfig "$j"' \
       >>"$LOG_DIR/$vm.log" 2>&1 &
   execpid=$!
 
@@ -255,7 +290,7 @@ run_one_job() {
       [ -n "$job_name" ] && write_state running
     fi
     if [ "$waited" -ge "$IDLE_LIMIT_SECONDS" ] &&
-      [ "$(api GET "orgs/$ORG/actions/runners/$runner_id" 2>/dev/null | jq -r .busy)" = "false" ]; then
+      [ "$(api GET "$runners/$runner_id" 2>/dev/null | jq -r .busy)" = "false" ]; then
       log "$vm got no job in $IDLE_LIMIT_SECONDS s; removing it"
       kill "$execpid" 2>/dev/null
       break
@@ -283,6 +318,24 @@ run_one_job() {
   return "$status"
 }
 
+# False, after a wait of RETRY_SECONDS, while GitHub can't be reached (no network, the Mac just woke): one
+# cheap call a minute, and the menu says so, rather than every repo's calls failing every POLL_SECONDS.
+offline=""
+github_reachable() {
+  if ! api GET rate_limit >/dev/null 2>&1; then
+    [ -z "$offline" ] && log "GitHub can't be reached; looking again every $RETRY_SECONDS s"
+    offline=1
+    write_state error no-network
+    sleep "$RETRY_SECONDS"
+    return 1
+  fi
+  if [ -n "$offline" ]; then
+    log "GitHub can be reached again"
+    offline=""
+  fi
+  return 0
+}
+
 on_stop() {
   log "stopping"
   remove_vm
@@ -294,7 +347,7 @@ main() {
   init_slot "${1:?usage: runner-loop.sh <slot number>}"
   trap on_stop TERM INT
   mkdir -p "$LOG_DIR"
-  find "$LOG_DIR" -name 'raum-mac-*.log' -mtime +14 -delete
+  find "$LOG_DIR" -name "$NAME_PREFIX-*.log" -mtime +14 -delete
 
   # Keep this Mac from sleeping while it is on power and the slot runs, so waiting jobs are seen.
   # On battery it sleeps as usual. The assertion ends with this script.
@@ -302,14 +355,24 @@ main() {
     caffeinate -s -w $$ &
   fi
 
-  clean_leftovers
-  log "watching $ORG for jobs that want $label"
+  if [ -z "$OWNER" ]; then
+    log "no GitHub account set (OWNER)"
+    write_state error no-owner
+    exit 1
+  fi
+  log "watching $OWNER for jobs that want $label"
+  local cleaned=""
   while true; do
+    github_reachable || continue
     if ! refresh_repos && [ -z "$repos" ]; then
-      log "could not list the repos of $ORG; trying again in $RETRY_SECONDS s"
+      log "could not list the repos of $OWNER; trying again in $RETRY_SECONDS s"
       write_state error no-repos
       sleep "$RETRY_SECONDS"
       continue
+    fi
+    if [ -z "$cleaned" ]; then
+      clean_leftovers
+      cleaned=1
     fi
     if job_waiting; then
       run_one_job
