@@ -44,6 +44,8 @@ typerail의 TypeRailKit 빌드와 CI 테스트를 같은 커밋(69a3d5d), CI의 
 
 - 데스크톱 Electron 빌드는 macOS 26 이상에서 electron-builder가 서명용 임시 키체인을 열지 못해 `macos-15`에 고정돼 있어요. VM은 macOS 27이라 옮기지 않았어요(RAUM-97).
 - Linux 작업(변경 감지, TestFlight 그룹 추가, 배포)은 GitHub 러너가 싸서 그대로 둬요.
+- 2026-12-21에 다시 봤어요. 12월 Linux는 21일 동안 6,686분, $40였어요(한 달 약 $59, 무료분 약 $12를 빼면 $47). 절반 이상이 pensiv `app · test`(3,232분)예요. 옮기려면 civm이 Linux VM을 띄울 수 있어야 하고(지금은 macOS만), arm64에서 도는지도 확인해야 해요. MacBook이 꺼지면 push마다 도는 CI와 배포가 멈춰요. 그래서 Mac mini로 옮긴 뒤에 pensiv `app · test`부터 옮기고, 배포는 GitHub에 남기기로 했어요.
+- 2026-12-22에 바꿨어요. Linux 지원은 지금 만들고 Eric의 MacBook에서 확인해요(RAUM-111). civm이 Linux VM(Cirrus Labs `ubuntu:24.04`, arm64)을 띄우고, 앱에서 "Linux 작업도 받기"를 켜면 `linux-1` 같은 슬롯이 따로 돌아요. 같은 날 Eric이 배포까지 전부 옮기고, GitHub 러너는 fallback으로 남기기로 했어요. 그래서 6개 레포의 Linux 작업이 레포 변수 `LINUX_RUNNER`를 보고, 변수를 지우면 GitHub 러너로 돌아가요. pensiv `app · test`는 MacBook VM(4코어·8GB)에서 static 280초, vitest 샤드 672~757초로 통과했어요(GitHub 러너에서는 5.1분, 14.2분). MacBook에서는 Linux 슬롯을 2개로 둬요. Linux VM 하나가 실제로 6~8GB를 써서(디스크 캐시로 채워져요) 셋부터는 메모리가 모자라요. Linux VM이 돌 때는 macOS 작업이 쉬어요(빈 메모리가 macOS VM 16GB+2GB보다 적어서). Mac mini로 옮기면 슬롯을 늘려요.
 
 ## 그 밖에 정한 것
 

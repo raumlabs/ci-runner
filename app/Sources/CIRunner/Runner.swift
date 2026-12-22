@@ -3,22 +3,28 @@ import RunnerCore
 
 /// Runs one runner-loop.sh per slot and keeps them running while the runner is turned on, as launchd
 /// did before. Stopping sends SIGTERM: the loop removes its VM and runner registration, then exits.
+/// Slots are named as the loop names them: "1", "2" for macOS jobs, "linux-1", "linux-2", … for Linux jobs,
+/// each with the environment of its kind.
 @MainActor
 final class Runner {
-    private var processes: [Int: Process] = [:]
-    private var restartAt: [Int: Date] = [:]
-    private var launchEnv: [String: String] = [:]
-    private var launchSlots = 0
+    private var processes: [String: Process] = [:]
+    private var restartAt: [String: Date] = [:]
+    private var launchEnvs: [String: [String: String]] = [:]
     private(set) var wanted = false
 
     var alive: Bool { processes.values.contains { $0.isRunning } }
     var pids: Set<Int32> { Set(processes.values.filter(\.isRunning).map(\.processIdentifier)) }
 
-    func start(slots: Int, env: [String: String]) {
+    /// Starts the slots, each with its environment, after `stop` has ended any earlier ones.
+    func start(_ slots: [String: [String: String]]) {
         wanted = true
-        launchEnv = env
-        launchSlots = slots
-        for slot in 1...max(1, slots) where processes[slot]?.isRunning != true { launch(slot) }
+        launchEnvs = slots
+        for slot in slots.keys.sorted() where processes[slot]?.isRunning != true { launch(slot) }
+    }
+
+    /// The slot names for `count` macOS slots and `linux` Linux slots.
+    static func slotNames(macOS count: Int, linux: Int) -> (macOS: [String], linux: [String]) {
+        ((1...max(1, count)).map(String.init), linux > 0 ? (1...linux).map { "linux-\($0)" } : [])
     }
 
     /// Restarts slots that ended on their own, 30 s after they did (launchd's ThrottleInterval).
@@ -26,7 +32,7 @@ final class Runner {
         guard wanted else { return }
         for (slot, at) in restartAt where at <= now {
             restartAt[slot] = nil
-            if slot <= launchSlots { launch(slot) }
+            if launchEnvs[slot] != nil { launch(slot) }
         }
     }
 
@@ -43,7 +49,7 @@ final class Runner {
         }
     }
 
-    private func launch(_ slot: Int) {
+    private func launch(_ slot: String) {
         let script = Paths.scripts.appendingPathComponent("runner-loop.sh")
         let log = Paths.logs.appendingPathComponent("slot-\(slot).log")
         try? FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
@@ -55,8 +61,8 @@ final class Runner {
 
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = [script.path, String(slot)]
-        p.environment = launchEnv
+        p.arguments = [script.path, slot]
+        p.environment = launchEnvs[slot]
         p.standardOutput = out
         p.standardError = out
         p.standardInput = FileHandle.nullDevice

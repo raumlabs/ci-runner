@@ -18,13 +18,16 @@ enum LocalVMs {
 
 /// What the runner needs before it can start: the runner image and the GitHub token. The image it
 /// makes by itself (civm, inside this app, pulls Cirrus Labs' image); the token the person pastes.
+/// With Linux jobs turned on there is a second image, for them, which their slots wait for.
 @MainActor
 final class Setup {
     private(set) var image: ImageState = .missing
+    private(set) var linuxImage: ImageState = .missing
     private(set) var token = false
     private(set) var settings: [String: String] = [:]
     private var imageChecked = Date.distantPast
     private var building: Process?
+    private var linuxBuilding: Process?
 
     init() {
         settings = Setup.readSettings()
@@ -32,7 +35,8 @@ final class Setup {
 
     var ready: Bool { state.ready }
     var state: SetupState { SetupState(account: Prefs.ownerName, image: image, token: token) }
-    var imageName: String { settings["IMAGE"] ?? "ci-runner" }
+    var imageName: String { settings["MACOS_IMAGE"] ?? "ci-runner" }
+    var linuxImageName: String { settings["LINUX_IMAGE"] ?? "ci-runner-linux" }
 
     /// settings.sh's plain NAME=value lines, for what the settings window shows.
     static func readSettings() -> [String: String] {
@@ -57,13 +61,19 @@ final class Setup {
         token = stored && !Prefs.ownerName.isEmpty
             && Prefs.d.string(forKey: Prefs.tokenOwner)?.lowercased() == Prefs.ownerName.lowercased()
 
-        let busy: Bool = { if case .pulling = image { return true }; return image == .building }()
-        if !busy, force || image != .ready || Date().timeIntervalSince(imageChecked) > 300 {
+        if force || image != .ready || linuxImage != .ready || Date().timeIntervalSince(imageChecked) > 300 {
             imageChecked = Date()
-            let name = imageName
-            let has = LocalVMs.list().contains { $0.name == name }
-            if has { image = .ready } else if image == .ready { image = .missing }
+            let names = Set(LocalVMs.list().map(\.name))
+            if building == nil { image = Setup.found(names.contains(imageName), was: image) }
+            if linuxBuilding == nil { linuxImage = Setup.found(names.contains(linuxImageName), was: linuxImage) }
         }
+    }
+
+    /// An image's state once civm has been asked whether it is there: a failed or full-disk attempt stays
+    /// so until the person tries again.
+    static func found(_ present: Bool, was state: ImageState) -> ImageState {
+        if present { return .ready }
+        return state == .ready ? .missing : state
     }
 
     var keychainService: String { Prefs.d.string(forKey: Prefs.keychainService) ?? "ci-runner" }
@@ -71,23 +81,31 @@ final class Setup {
 
     // MARK: The runner image
 
-    /// Free space the image needs: the Cirrus image (about 90 GB) and the runner image cloned from it.
+    /// Free space an image needs: the Cirrus image and the runner image cloned from it. macOS's is about
+    /// 90 GB; Ubuntu's is 5 GB, growing as its jobs fill their disks.
     static let imageSpace: UInt64 = 120_000_000_000
+    static let linuxImageSpace: UInt64 = 30_000_000_000
 
-    /// Runs prepare-image.sh, reading civm's pull progress ("pulling 41%") from its output.
-    func buildImage(env: [String: String], freeSpace: UInt64, done: @escaping @MainActor () -> Void) {
-        guard building == nil else { return }
-        guard freeSpace >= Setup.imageSpace else { image = .noSpace; return }
-        image = .pulling(nil)
+    /// Runs prepare-image.sh for the macOS image, or with `linux` for the Linux image, reading civm's pull
+    /// progress ("pulling 41%") from its output.
+    func buildImage(linux: Bool = false, env: [String: String], freeSpace: UInt64, done: @escaping @MainActor () -> Void) {
+        guard (linux ? linuxBuilding : building) == nil else { return }
+        let set: @MainActor (ImageState) -> Void = { [unowned self] state in
+            if linux { self.linuxImage = state } else { self.image = state }
+        }
+        guard freeSpace >= (linux ? Setup.linuxImageSpace : Setup.imageSpace) else { set(.noSpace); return }
+        set(.pulling(nil))
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = [Paths.scripts.appendingPathComponent("prepare-image.sh").path]
+        var env = env
+        env["GUEST"] = linux ? "linux" : "macos"
         p.environment = env
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
         p.standardInput = FileHandle.nullDevice
-        let log = Paths.logs.appendingPathComponent("prepare-image.log")
+        let log = Paths.logs.appendingPathComponent(linux ? "prepare-image-linux.log" : "prepare-image.log")
         try? FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: log.path, contents: nil)
         let logHandle = try? FileHandle(forWritingTo: log)
@@ -102,8 +120,8 @@ final class Setup {
             let phaseBuild = text.contains("cloning ") || text.contains("pulled ") || text.contains("runner.tar.gz: OK")
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    if let fraction { self.image = .pulling(fraction) }
-                    else if phaseBuild { self.image = .building }
+                    if let fraction { set(.pulling(fraction)) }
+                    else if phaseBuild { set(.building) }
                 }
             }
         }
@@ -112,18 +130,22 @@ final class Setup {
                 MainActor.assumeIsolated {
                     pipe.fileHandleForReading.readabilityHandler = nil
                     try? logHandle?.close()
-                    self.building = nil
-                    self.image = proc.terminationStatus == 0 ? .ready : .failed
+                    if linux { self.linuxBuilding = nil } else { self.building = nil }
+                    set(proc.terminationStatus == 0 ? .ready : .failed)
                     self.refresh(force: true)
                     done()
                 }
             }
         }
-        do { try p.run(); building = p } catch { image = .failed }
+        do {
+            try p.run()
+            if linux { linuxBuilding = p } else { building = p }
+        } catch { set(.failed) }
     }
 
     func cancelImage() {
         building?.terminate()
+        linuxBuilding?.terminate()
     }
 
     nonisolated static func lastPercent(in text: String) -> Double? {

@@ -5,7 +5,8 @@
 | 보고 싶은 것 | 볼 곳 |
 | --- | --- |
 | 러너가 도는지 | 메뉴의 CI 러너 칸. 슬롯 상태는 `~/Library/Logs/ci-runner/slot-1.state.json` |
-| 러너가 무엇을 했는지 | `~/Library/Logs/ci-runner/slot-1.log` |
+| 러너가 무엇을 했는지 | `~/Library/Logs/ci-runner/slot-1.log` (Linux 슬롯은 `slot-linux-1.log`) |
+| Linux 이미지 만들기 | `~/Library/Logs/ci-runner/prepare-image-linux.log` |
 | VM 안 러너가 무엇을 했는지 | `~/Library/Logs/ci-runner/ci-<Mac 이름>-1-<시각>.log` |
 | 지금 있는 VM | `~/Applications/ci-runner.app/Contents/MacOS/civm list` (아래 `civm`은 이 경로예요) |
 | GitHub에 등록된 러너 | raumlabs › Settings › Actions › Runners |
@@ -61,7 +62,7 @@
 
 ## 다 지우고 다시 시작하기
 
-메뉴에서 "러너 끄기", 설정 › CI 러너 › 다시 만들기로 이미지를 새로 만들고, "러너 켜기"로 다시 켜요.
+메뉴에서 "러너 끄기", 설정 › macOS › 러너 이미지 › 다시 만들기로(Linux는 설정 › Linux) 이미지를 새로 만들고, "러너 켜기"로 다시 켜요.
 
 이미지까지 지우려면 `civm delete ci-runner`, 받은 Cirrus 이미지까지 지우려면 `~/Library/Application Support/ci-runner/Images`를 지워요.
 

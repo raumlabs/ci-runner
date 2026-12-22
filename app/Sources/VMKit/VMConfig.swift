@@ -15,13 +15,23 @@ public struct VMConfig {
             throw VMError.badConfig("not a JSON object")
         }
         self.fields = fields
-        for key in ["ecid", "hardwareModel", "macAddress", "cpuCount", "memorySize"] where fields[key] == nil {
+        for key in ["macAddress", "cpuCount", "memorySize"] where fields[key] == nil {
             throw VMError.badConfig("no \(key)")
         }
-        guard os == "darwin" else { throw VMError.unsupported("only macOS VMs are supported") }
+        switch os {
+        case "darwin":
+            // A macOS VM carries the Mac hardware identity it was installed with; a Linux VM has none.
+            for key in ["ecid", "hardwareModel"] where fields[key] == nil { throw VMError.badConfig("no \(key)") }
+        case "linux":
+            guard arch == "arm64" else { throw VMError.unsupported("only arm64 Linux VMs run on Apple silicon, not \(arch)") }
+        default:
+            throw VMError.unsupported("\(os) VMs are not supported: only macOS and Linux")
+        }
     }
 
     public var os: String { fields["os"] as? String ?? "darwin" }
+    public var arch: String { fields["arch"] as? String ?? "arm64" }
+    public var isLinux: Bool { os == "linux" }
     public var cpuCount: Int { (fields["cpuCount"] as? NSNumber)?.intValue ?? 4 }
     public var cpuCountMin: Int { (fields["cpuCountMin"] as? NSNumber)?.intValue ?? 1 }
     public var memorySize: UInt64 { (fields["memorySize"] as? NSNumber)?.uint64Value ?? 8 << 30 }

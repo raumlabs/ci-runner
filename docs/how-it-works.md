@@ -21,6 +21,16 @@ ci-runner 앱이 슬롯마다 `runner-loop.sh`를 띄워 두고, 멈추면 30초
 - 4에서 러너가 1분 안에 실패로 끝나면(이미지가 망가졌을 때 등) 다음 VM까지 5분 기다려요. VM을 계속 띄웠다 지우는 걸 막으려고요.
 - 서비스가 강제로 멈췄다 다시 켜지면, 남아 있는 VM과 꺼진 러너 등록을 먼저 지워요.
 
+## Linux 슬롯
+
+설정에서 "Linux 작업도 받기"를 켜면 macOS 슬롯 옆에 Linux 슬롯(`linux-1`, `linux-2`, …)이 따로 돌아요. 도는 순서는 위와 같고, 다른 점은 이래요.
+
+- `GUEST=linux`로 띄워요. 라벨은 Linux 라벨(`self-hosted,Linux,ARM64,<라벨>`), 이미지는 `ci-runner-linux`, VM은 4코어·8GB가 기본이에요.
+- 이미지는 Cirrus Labs `ubuntu:24.04`(arm64)에서 `prepare-image.sh`가 만들어요. 20GB 디스크를 64GB로 늘리고(파일은 sparse라 쓴 만큼만 차지), Ubuntu의 백그라운드 apt를 끄고, 빌드 도구, 러너 의존성, Node.js LTS를 넣어요. Node는 GitHub의 Ubuntu 러너처럼 PATH에 있어야 해요. `pnpm/action-setup`이 `actions/setup-node`보다 먼저 돌면서 node로 pnpm을 설치하기 때문이에요(2026-12-22 pensiv 실행에서 이것 때문에 실패했어요).
+- civm은 Linux VM을 EFI로 부팅해요(`VZGenericPlatformConfiguration`, `VZEFIBootLoader`, nvram.bin이 EFI 변수 저장소). 켜고 SSH가 열리기까지 몇 초예요.
+- VM, 러너 등록, 상태 파일 이름에 `linux-<n>`이 들어가서 macOS 슬롯과 서로 건드리지 않아요.
+- macOS VM은 동시에 2개까지지만 Linux VM은 그런 제한이 없어요. 앱에서는 4개까지 고를 수 있어요.
+
 ## 여러 Mac이 함께 쓸 때
 
 같은 계정과 라벨로 여러 사람이 앱을 켜 두면, 기다리는 작업을 Mac들이 나눠 받아요.

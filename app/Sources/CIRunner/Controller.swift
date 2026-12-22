@@ -25,9 +25,17 @@ final class Controller: ObservableObject {
     @Published private(set) var tokenPresent = false
     @Published private(set) var providers: [ProviderEntry] = []
     @Published private(set) var imageReady = false
+    @Published private(set) var linuxImage: ImageState = .missing
 
     var owner: String { Prefs.ownerName }
-    var xcode: String { (setup.settings["BASE_IMAGE"] ?? "").split(separator: ":").last.map { "Xcode \($0)" } ?? "" }
+    var xcode: String { (setup.settings["MACOS_BASE_IMAGE"] ?? "").split(separator: ":").last.map { "Xcode \($0)" } ?? "" }
+    /// "Ubuntu 24.04", from the Linux base image's name and tag.
+    var linuxSystem: String {
+        let ref = setup.settings["LINUX_BASE_IMAGE"] ?? ""
+        guard let colon = ref.lastIndex(of: ":") else { return "" }
+        let name = ref[..<colon].split(separator: "/").last.map { $0.prefix(1).uppercased() + $0.dropFirst() } ?? ""
+        return "\(name) \(ref[ref.index(after: colon)...])"
+    }
     var runnerVersion: String { setup.settings["RUNNER_VERSION"] ?? "" }
 
     func start() {
@@ -82,12 +90,15 @@ final class Controller: ObservableObject {
         if found != providers { providers = found }
         if tokenPresent != setup.token { tokenPresent = setup.token }
         if imageReady != (setup.image == .ready) { imageReady = setup.image == .ready }
+        if linuxImage != setup.linuxImage { linuxImage = setup.linuxImage }
 
-        // An update waits for the running job and for the runner image being made.
+        // An update waits for the running job and for a runner image being made.
         var makingImage = false
-        switch setup.image {
-        case .building, .pulling: makingImage = true
-        default: break
+        for state in [setup.image, setup.linuxImage] {
+            switch state {
+            case .building, .pulling: makingImage = true
+            default: break
+            }
         }
         if !quitting { updater.tick(now: now, busy: makingImage || slots.contains(where: \.holdsVM)) }
 
@@ -103,17 +114,28 @@ final class Controller: ObservableObject {
 
     // MARK: Setup and the runner
 
-    /// The runner image comes by itself; a failure waits for the person to try again.
+    /// The runner images come by themselves, the macOS one first and the Linux one once Linux jobs are
+    /// turned on; a failure waits for the person to try again.
     private func advanceSetup(freeSpace: UInt64) {
-        guard setup.image == .missing else { return }
-        setup.buildImage(env: Shell.scriptEnvironment(), freeSpace: freeSpace) { [weak self] in self?.tick() }
+        if setup.image == .missing {
+            setup.buildImage(env: Shell.scriptEnvironment(), freeSpace: freeSpace) { [weak self] in self?.tick() }
+        } else if setup.image == .ready, Prefs.d.bool(forKey: Prefs.linuxEnabled), setup.linuxImage == .missing {
+            setup.buildImage(linux: true, env: Shell.scriptEnvironment(), freeSpace: freeSpace) { [weak self] in self?.tick() }
+        }
+    }
+
+    /// Linux slots run once Linux jobs are turned on and their image is here.
+    private var linuxSlots: Int {
+        guard Prefs.d.bool(forKey: Prefs.linuxEnabled), setup.linuxImage == .ready else { return 0 }
+        return min(4, max(1, Prefs.d.integer(forKey: Prefs.linuxSlots)))
     }
 
     private var wantedConfig: String {
-        let vm = Prefs.vm
+        let vm = Prefs.vm, linuxVM = Prefs.linuxVM
         return "\(Prefs.d.integer(forKey: Prefs.slots)),\(vm.cpu),\(vm.memoryMB),\(Prefs.d.bool(forKey: Prefs.keepAwake)),"
             + "\(Prefs.ownerName),\(Prefs.isOrganization),\(Prefs.labelName),"
-            + "\(Prefs.d.bool(forKey: Prefs.resourceCheck)),\(Prefs.d.bool(forKey: Prefs.onlyOnPower)),\(Prefs.d.bool(forKey: Prefs.onlyWhenIdle))"
+            + "\(Prefs.d.bool(forKey: Prefs.resourceCheck)),\(Prefs.d.bool(forKey: Prefs.onlyOnPower)),\(Prefs.d.bool(forKey: Prefs.onlyWhenIdle)),"
+            + "\(linuxSlots),\(linuxVM.cpu),\(linuxVM.memoryMB),\(Prefs.linuxLabelName)"
     }
 
     private func keepRunner() {
@@ -141,21 +163,49 @@ final class Controller: ObservableObject {
     }
 
     private func launch() {
-        let vm = Prefs.vm
+        let vm = Prefs.vm, linuxVM = Prefs.linuxVM
         let slots = min(2, max(1, Prefs.d.integer(forKey: Prefs.slots)))
-        let env = Shell.scriptEnvironment(extra: [
-            "SLOTS": "\(slots)", "CPU": "\(vm.cpu)", "MEMORY_MB": "\(vm.memoryMB)",
+        let names = Runner.slotNames(macOS: slots, linux: linuxSlots)
+        let common = [
+            "LOOPS": "\(names.macOS.count + names.linux.count)",
             "KEEP_AWAKE": Prefs.d.bool(forKey: Prefs.keepAwake) ? "1" : "0",
             "RESOURCE_CHECK": Prefs.d.bool(forKey: Prefs.resourceCheck) ? "1" : "0",
             "ONLY_ON_POWER": Prefs.d.bool(forKey: Prefs.onlyOnPower) ? "1" : "0",
             "ONLY_WHEN_IDLE": Prefs.d.bool(forKey: Prefs.onlyWhenIdle) ? "1" : "0",
-        ])
-        runner.start(slots: slots, env: env)
+        ]
+        let macEnv = Shell.scriptEnvironment(extra: common.merging([
+            "GUEST": "macos", "SLOTS": "\(slots)", "CPU": "\(vm.cpu)", "MEMORY_MB": "\(vm.memoryMB)",
+        ]) { $1 })
+        let linuxEnv = Shell.scriptEnvironment(extra: common.merging([
+            "GUEST": "linux", "SLOTS": "\(names.linux.count)", "CPU": "\(linuxVM.cpu)", "MEMORY_MB": "\(linuxVM.memoryMB)",
+            "LABEL": Prefs.linuxLabelName,
+        ]) { $1 })
+        var all: [String: [String: String]] = [:]
+        for name in names.macOS { all[name] = macEnv }
+        for name in names.linux { all[name] = linuxEnv }
+        runner.start(all)
         runnerConfig = wantedConfig
     }
 
     func rebuildImage() {
         setup.buildImage(env: Shell.scriptEnvironment(), freeSpace: usage.freeDisk) { [weak self] in self?.tick() }
+        tick()
+    }
+
+    #if DEBUG
+    /// What the settings window shows, read once, for SettingsWindow.snapshot (no runner, no menu).
+    func prepareForSnapshot() {
+        Prefs.register()
+        L.current = { Lang.resolve(Prefs.d.string(forKey: Prefs.language) ?? "system") }
+        setup.refresh(force: true)
+        tokenPresent = setup.token
+        imageReady = setup.image == .ready
+        linuxImage = setup.linuxImage
+    }
+    #endif
+
+    func rebuildLinuxImage() {
+        setup.buildImage(linux: true, env: Shell.scriptEnvironment(), freeSpace: usage.freeDisk) { [weak self] in self?.tick() }
         tick()
     }
 

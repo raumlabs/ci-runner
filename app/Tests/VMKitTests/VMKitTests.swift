@@ -77,6 +77,33 @@ final class ConfigTests: XCTestCase {
         XCTAssertEqual(back.displayWidth, 1024)
     }
 
+    /// Cirrus Labs' ubuntu:24.04 config.json as published: no hardware identity, which a Linux VM doesn't have.
+    func testLinuxConfig() throws {
+        let linux = #"{"cpuCount":4,"memorySize":4294967296,"os":"linux","arch":"arm64","version":1,"memorySizeMin":4294967296,"macAddress":"0e:3f:74:f9:92:75","display":{"width":1024,"height":768},"diskFormat":"raw","cpuCountMin":4}"#
+        let c = try VMConfig(data: Data(linux.utf8))
+        XCTAssertTrue(c.isLinux)
+        XCTAssertNil(c.ecid)
+        XCTAssertThrowsError(try VMConfig(data: Data(linux.replacingOccurrences(of: #""arch":"arm64""#, with: #""arch":"amd64""#).utf8)))
+        XCTAssertThrowsError(try VMConfig(data: Data(linux.replacingOccurrences(of: #""os":"linux""#, with: #""os":"windows""#).utf8)))
+        // A macOS VM still needs its identity.
+        XCTAssertThrowsError(try VMConfig(data: Data(json.replacingOccurrences(of: #""ecid":"AAAA","#, with: "").utf8)))
+        XCTAssertFalse(try VMConfig(data: Data(json.utf8)).isLinux)
+    }
+
+    func testDiskOnlyGrows() throws {
+        let dir = VMDir(url: FileManager.default.temporaryDirectory.appendingPathComponent("civm-disk-\(UUID())"))
+        try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir.url) }
+        try Data(json.utf8).write(to: dir.config)
+        FileManager.default.createFile(atPath: dir.disk.path, contents: nil)
+        let size = { (try FileManager.default.attributesOfItem(atPath: dir.disk.path)[.size] as? NSNumber)?.uint64Value }
+        try Ops.set(dir, cpu: nil, memoryMB: nil, diskGB: 2)
+        XCTAssertEqual(try size(), 2_000_000_000)
+        try Ops.set(dir, cpu: nil, memoryMB: nil, diskGB: 2)
+        XCTAssertThrowsError(try Ops.set(dir, cpu: nil, memoryMB: nil, diskGB: 1))
+        XCTAssertEqual(try size(), 2_000_000_000)
+    }
+
     func testRandomMACIsLocalUnicast() {
         for _ in 0..<50 {
             let mac = VMConfig.randomMACAddress()

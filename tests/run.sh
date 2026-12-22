@@ -452,6 +452,51 @@ test_settings_take_the_apps_values_from_the_environment() {
   equals "$(cat "$T_DIR/settings.out")" "8 16384 1 1 []"
 }
 
+test_settings_share_the_api_budget_among_the_slots() {
+  ( CIVM="$T_DIR/bin/civm"; unset LOOPS
+    # shellcheck source=settings.sh
+    source "$root/settings.sh"; echo "$API_CALLS_PER_HOUR" ) >"$T_DIR/settings.out"
+  equals "$(cat "$T_DIR/settings.out")" 2500
+  ( LOOPS=3 CIVM="$T_DIR/bin/civm"
+    # shellcheck source=settings.sh
+    source "$root/settings.sh"; echo "$API_CALLS_PER_HOUR" ) >"$T_DIR/settings.out"
+  equals "$(cat "$T_DIR/settings.out")" 833
+  ( LOOPS=nonsense CIVM="$T_DIR/bin/civm"
+    # shellcheck source=settings.sh
+    source "$root/settings.sh"; echo "$API_CALLS_PER_HOUR" ) >"$T_DIR/settings.out"
+  equals "$(cat "$T_DIR/settings.out")" 2500
+}
+
+test_settings_for_linux_take_the_linux_image_runner_and_size() {
+  ( GUEST=linux CIVM="$T_DIR/bin/civm"; unset CPU MEMORY_MB LABEL IMAGE
+    # shellcheck source=settings.sh
+    source "$root/settings.sh"
+    echo "$CPU $MEMORY_MB $DISK_GB $IMAGE $BASE_IMAGE $RUNNER_ARCHIVE $LABELS" ) >"$T_DIR/settings.out"
+  equals "$(cat "$T_DIR/settings.out")" \
+    "4 8192 64 ci-runner-linux ghcr.io/cirruslabs/ubuntu:24.04 actions-runner-linux-arm64-2.339.1.tar.gz self-hosted,Linux,ARM64,ci-runner-linux"
+  ( GUEST=windows CIVM="$T_DIR/bin/civm"
+    # shellcheck source=settings.sh
+    source "$root/settings.sh" ) 2>"$T_DIR/settings.err" && fail "settings.sh took GUEST=windows"
+  contains "$T_DIR/settings.err" "GUEST is macos or linux"
+}
+
+test_a_linux_slot_runs_its_job_in_a_linux_vm_under_its_own_names() {
+  export GUEST=linux
+  load_loop
+  api() { echo "$1 $2 ${3:-}" >>"$T_DIR/api.log"; local f; f="$T_DIR/api/$(api_key "$1" "$2")"; if [ -f "$f" ]; then cat "$f"; return 0; fi; [ "$1" = DELETE ]; }
+  jit_reply
+  equals "$slot" linux-1
+  run_one_job || fail "run_one_job returned $?"
+  contains "$T_DIR/civm.log" "clone raum-runner raum-mac-linux-1-"
+  contains "$T_DIR/civm.log" "--cpu 4 --memory 8192"
+  contains "$T_DIR/api.log" '"labels":["self-hosted","Linux","ARM64","raum-mac"]'
+  [ -f "$LOG_DIR/slot-linux-1.state.json" ] || fail "no slot-linux-1.state.json"
+  [ ! -f "$LOG_DIR/slot-1.state.json" ] || fail "a Linux slot wrote macOS slot 1's state"
+  # init_slot keeps a name that already says linux.
+  init_slot linux-2
+  equals "$prefix" "raum-mac-linux-2-"
+}
+
 test_run_one_job_writes_the_state_and_the_job_record() {
   load_loop
   jit_reply

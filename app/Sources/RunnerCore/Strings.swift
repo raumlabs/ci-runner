@@ -63,7 +63,7 @@ public enum L {
     }
     public static var takeJobs: String { pick("작업 받기", "Take Jobs", "ジョブを受ける") }
     public static var onlyWithRoom: String {
-        pick("Mac에 여유가 있을 때만 (메모리 · CPU)", "Only when this Mac has room (memory, CPU)", "この Mac に余裕があるときだけ(メモリ・CPU)")
+        pick("메모리와 CPU에 여유가 있을 때만", "Only when this Mac has free memory and CPU", "メモリと CPU に余裕があるときだけ")
     }
     public static var onlyOnPower: String { pick("전원에 연결돼 있을 때만", "Only when plugged in", "電源に接続しているときだけ") }
     public static var onlyWhenIdle: String {
@@ -207,6 +207,25 @@ public enum L {
     public static var rebuild: String { pick("다시 만들기", "Rebuild", "再作成") }
     public static var rebuildQuestion: String { pick("러너 이미지를 다시 만들까요?", "Rebuild the runner image?", "ランナーイメージを再作成しますか?") }
     public static var runnerVersion: String { pick("러너 버전", "Runner Version", "ランナーのバージョン") }
+    public static var macOS: String { pick("macOS", "macOS", "macOS") }
+    public static var linux: String { pick("Linux", "Linux", "Linux") }
+    public static var takeLinuxJobs: String { pick("Linux 작업도 받기", "Also Take Linux Jobs", "Linux ジョブも受ける") }
+    public static var linuxJobsNote: String {
+        pick("arm64 Ubuntu VM에서 돌려요. 처음 켜면 이미지(약 5 GB)를 받아요.",
+             "Runs them in arm64 Ubuntu VMs. Turning this on downloads an image of about 5 GB.",
+             "arm64 の Ubuntu VM で実行します。初めてオンにすると約 5 GB のイメージをダウンロードします。")
+    }
+    public static func imageState(_ state: ImageState, ready: String) -> String {
+        switch state {
+        case .ready: return ready
+        case .missing: return pick("없음", "None", "なし")
+        case .pulling(let f): return pick("받는 중", "Downloading", "ダウンロード中") + (f.map { " \(Int($0 * 100))%" } ?? "")
+        case .building: return pick("만드는 중", "Building", "作成中")
+        case .failed: return pick("만들지 못했어요", "Couldn't build it", "作成できませんでした")
+        case .noSpace: return pick("디스크 공간이 모자라요", "Not enough disk space", "ディスクの空き容量が足りません")
+        }
+    }
+    public static var rebuildLinuxQuestion: String { pick("Linux 이미지를 다시 만들까요?", "Rebuild the Linux image?", "Linux イメージを再作成しますか?") }
     public static var preventSleep: String { pick("전원에 연결돼 있으면 잠자기 막기", "Prevent Sleep While Plugged In", "電源接続中はスリープしない") }
     public static var version: String { pick("버전", "Version", "バージョン") }
 

@@ -1,8 +1,8 @@
 # ci-runner
 
-Run your GitHub Actions macOS jobs on your own Mac. Each job gets a fresh macOS virtual machine, and the VM is deleted when the job ends.
+Run your GitHub Actions macOS jobs, and optionally your Linux jobs, on your own Mac. Each job gets a fresh virtual machine, and the VM is deleted when the job ends.
 
-ci-runner is a menu bar app for Apple silicon Macs. It downloads a macOS image with Xcode and watches your repositories. When a job is waiting, it registers a one-time runner, starts a VM for that job, and removes the VM afterwards. GitHub doesn't charge for self-hosted runners, so these jobs no longer use paid macOS minutes.
+ci-runner is a menu bar app for Apple silicon Macs. It downloads a macOS image with Xcode and watches your repositories. When a job is waiting, it registers a one-time runner, starts a VM for that job, and removes the VM afterwards. GitHub doesn't charge for self-hosted runners, so these jobs no longer use paid macOS minutes. Turn on Linux jobs and it runs those too, in arm64 Ubuntu VMs.
 
 - **A clean machine every time.** A job can't see what an earlier job left behind, or the files and keychain of the Mac it runs on.
 - **No setup per repository.** Connect an organization or a personal account once. Every private repository with a workflow can use the runner, including new ones.
@@ -79,7 +79,7 @@ jobs:
     runs-on: [self-hosted, ci-runner]
 ```
 
-The label is `ci-runner` unless you change it in Settings › CI Runner › Workflow Label.
+The label is `ci-runner` unless you change it in Settings › macOS › Workflow Label.
 
 ### What a job gets
 
@@ -91,6 +91,20 @@ Each job runs in a new VM with 8 cores and 16 GB of memory (adjustable) and the 
 - git set to drop and retry a connection that stalls for 60 seconds
 
 Install anything else, such as xcodegen, in the job. AppleScript jobs that script the Finder, like laying out a DMG window, work too.
+
+### Linux jobs
+
+Turn on Settings › Linux › Also Take Linux Jobs. The app downloads Cirrus Labs' Ubuntu 24.04 image for arm64 (about 5 GB) and builds a Linux runner image from it. Linux jobs then ask for their own label, `ci-runner-linux` unless you change it:
+
+```yaml
+jobs:
+  test:
+    runs-on: [self-hosted, ci-runner-linux]
+```
+
+Each Linux job runs in a new VM with 4 cores and 8 GB of memory (adjustable), the user `admin` with passwordless `sudo`, and a 64 GB disk. The VM has Ubuntu 24.04, Node.js (the LTS release current when the image was built, with `npm install -g` allowed), GitHub CLI (`gh`), Rust (`rustup`), git, curl, jq, zip, Python 3 and the build tools (`build-essential`). `/home/runner`, the home of GitHub's runner user that some workflows write to by name, exists and is writable. Actions such as `actions/setup-node` and `pnpm/action-setup` install their tools for arm64 as they run. Docker isn't installed, so `services:` and container jobs stay on GitHub's runners.
+
+The VMs are arm64, while GitHub's `ubuntu-latest` is x64. Most Node, Python and Go jobs run unchanged; a job that downloads x64-only binaries doesn't. Linux slots are separate from the macOS slots, and Linux VMs have no limit of two at a time.
 
 ### Secrets
 
@@ -112,7 +126,7 @@ The app runs one loop per slot (`runner-loop.sh`) and restarts it if it stops. E
 5. Runs the GitHub Actions runner in the VM, which takes the one job and exits.
 6. Deletes the VM and goes back to step 1.
 
-A VM is started only when a job is waiting, instead of keeping one running, because a running macOS VM holds all of its memory on the Mac whether it's busy or not. GitHub can't notify a Mac behind a home or office network, so the app asks instead: two requests per repository every 20 seconds, which for five repositories is about 20% of GitHub's hourly API limit. With more repositories the app spaces out its checks to stay under half the limit.
+A VM is started only when a job is waiting, instead of keeping one running, because a running macOS VM holds all of its memory on the Mac whether it's busy or not. GitHub can't notify a Mac behind a home or office network, so the app asks instead: two requests per repository every 20 seconds, which for five repositories is about 20% of GitHub's hourly API limit. With more repositories, or more slots (each slot asks on its own, macOS and Linux slots alike), the app spaces out its checks to stay under half the limit together.
 
 If a VM gets no job within 10 minutes (the job was cancelled, for example), it's deleted. If the runner fails within a minute, the slot waits 5 minutes before the next VM, so a broken image doesn't start VMs in a loop.
 
@@ -128,7 +142,7 @@ Before starting a VM, a slot checks that the Mac has room. If it doesn't, the sl
 
 | Setting | Default | The slot rests when |
 | --- | --- | --- |
-| Only when this Mac has room (memory, CPU) | On | Free memory is less than the VM size plus 2 GB, or the 1-minute load average is 70% of the cores or more |
+| Only when this Mac has free memory and CPU | On | Free memory is less than the VM size plus 2 GB, or the 1-minute load average is 70% of the cores or more |
 | Only when plugged in | Off | The Mac is on battery |
 | Only when this Mac has been idle for 5 minutes | Off | The keyboard or mouse was used in the last 5 minutes |
 
@@ -137,7 +151,8 @@ Before starting a VM, a slot checks that the Mac has room. If it doesn't, the sl
 - **Menu:** the runner's state (waiting, the running job and its time, problems), the last failed job with **Try again**, the three most recent jobs, and This Mac (CPU, memory, disk, VMs, network, power). Choosing a job opens its run on GitHub.
 - **Try again:** reruns the failed job on GitHub. This needs Actions write access on the token. With a read-only token, the app says so and opens the run on GitHub.
 - **Settings › General:** language (system, 한국어, English, 日本語), Open at Login, notifications, updates.
-- **Settings › CI Runner:** turn the runner on or off, jobs at once (1 or 2, since macOS allows two macOS VMs at a time), VM size, Take Jobs, Prevent Sleep While Plugged In, GitHub account, token, workflow label, and rebuilding the runner image. Changes apply after the running job ends.
+- **Settings › CI Runner:** turn the runner on or off, Take Jobs, Prevent Sleep While Plugged In, GitHub account and token.
+- **Settings › macOS** and **Settings › Linux:** jobs at once (macOS 1 or 2, since macOS allows two macOS VMs at a time; Linux up to 4), VM size, workflow label, and rebuilding the runner image. Linux jobs are turned on here too. Changes apply after the running job ends.
 - **Settings › Items:** which sections the menu shows.
 - **Status from other tools:** write a JSON file to `~/Library/Application Support/ci-runner/Status/<name>.json` and the menu shows it as a section. The format is `ProviderStatus` in `app/Sources/RunnerCore/Records.swift`.
 
@@ -172,18 +187,20 @@ The app sets most values from its settings. `settings.sh` holds the defaults and
 | --- | --- | --- |
 | `OWNER` | | The organization or user whose repositories' jobs this Mac runs |
 | `OWNER_KIND` | `org` | `org`, or `user` for a personal account |
-| `LABEL` | `ci-runner` | The label workflows ask for |
-| `CPU`, `MEMORY_MB` | `8`, `16384` | Each VM's cores and memory |
-| `SLOTS` | `1` | Jobs at once, 1 or 2 |
+| `GUEST` | `macos` | What a slot's jobs run on: `macos`, or `linux` for arm64 Ubuntu |
+| `LABEL` | `ci-runner`, `ci-runner-linux` | The label workflows ask for (macOS, Linux) |
+| `CPU`, `MEMORY_MB` | `8`, `16384` (Linux: `4`, `8192`) | Each VM's cores and memory |
+| `SLOTS` | `1` | Jobs at once: macOS 1 or 2, Linux up to 4 |
 | `KEEP_AWAKE` | `1` | Keep the Mac awake while plugged in |
 | `RESOURCE_CHECK`, `ONLY_ON_POWER`, `ONLY_WHEN_IDLE` | `1`, `0`, `0` | When a slot takes jobs (see [Sharing jobs between Macs](#sharing-jobs-between-macs)) |
 | `REPOS` | | Watch only these repositories. Empty means every private repository with a workflow |
 | `ALLOW_PUBLIC` | `0` | Set to `1` to include public repositories. Not recommended |
 | `POLL_SECONDS` | `20` | How often to ask GitHub for waiting jobs |
-| `BASE_IMAGE` | `ghcr.io/cirruslabs/macos-golden-gate-xcode:27.2` | The image the runner image is built from |
-| `RUNNER_VERSION`, `RUNNER_SHA256` | | The GitHub Actions runner put in the image |
+| `MACOS_BASE_IMAGE`, `LINUX_BASE_IMAGE` | `ghcr.io/cirruslabs/macos-golden-gate-xcode:27.2`, `ghcr.io/cirruslabs/ubuntu:24.04` | The images the runner images are built from |
+| `DISK_GB` | `64` | The Linux image's disk |
+| `RUNNER_VERSION`, `MACOS_RUNNER_SHA256`, `LINUX_RUNNER_SHA256` | | The GitHub Actions runner put in the images |
 
-To change a value that isn't in the app, edit `settings.sh`, reinstall with `app/build.sh`, and rebuild the image from Settings › CI Runner if you changed the image or the runner version.
+To change a value that isn't in the app, edit `settings.sh`, reinstall with `app/build.sh`, and rebuild the image from Settings › macOS or Settings › Linux if you changed the image or the runner version.
 
 ### Without the app
 

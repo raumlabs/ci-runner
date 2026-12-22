@@ -3,7 +3,7 @@
 //   civm list [--quiet]                  VMs, with "running" or "stopped"
 //   civm pull [--concurrency N] <image>  fetch an image (ghcr.io/cirruslabs/…:tag), N disk layers at a time (8)
 //   civm clone <vm or image> <name>      a new VM from an image or another VM (pulls a missing image)
-//   civm set <name> [--cpu N] [--memory MB]
+//   civm set <name> [--cpu N] [--memory MB] [--disk-size GB]   (the disk only grows)
 //   civm run <name>                      run it, without a window, until it shuts down or is stopped
 //   civm ip <name>                       its IP address
 //   civm exec [-i] <name> <command…>     run a command in it as admin (-i: pass this stdin on)
@@ -97,8 +97,9 @@ do {
     case "set":
         let cpu = option("--cpu", &args).map { Int($0) ?? -1 }
         let memory = option("--memory", &args).map { Int($0) ?? -1 }
-        guard args.count == 1, cpu != -1, memory != -1 else { usage() }
-        try Ops.set(try Store.vm(args[0]), cpu: cpu, memoryMB: memory)
+        let disk = option("--disk-size", &args).map { Int($0) ?? -1 }
+        guard args.count == 1, cpu != -1, memory != -1, disk != -1 else { usage() }
+        try Ops.set(try Store.vm(args[0]), cpu: cpu, memoryMB: memory, diskGB: disk)
 
     case "run":
         _ = flag("--no-graphics", &args)

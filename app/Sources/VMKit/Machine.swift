@@ -1,8 +1,8 @@
 import Foundation
 import Virtualization
 
-/// Runs one macOS VM with Apple's Virtualization framework, without a window, until the guest shuts
-/// down or this process is told to stop it.
+/// Runs one VM, macOS or arm64 Linux, with Apple's Virtualization framework, without a window, until
+/// the guest shuts down or this process is told to stop it.
 ///
 /// SIGTERM asks the guest to shut down and turns the VM off if it has not within `grace` seconds;
 /// SIGINT turns it off at once. Either way the process exits once the VM is off.
@@ -20,29 +20,43 @@ public final class Machine: NSObject, VZVirtualMachineDelegate {
 
     public static func configuration(for dir: VMDir) throws -> VZVirtualMachineConfiguration {
         let config = try dir.readConfig()
-        guard let ecidData = config.ecid, let ecid = VZMacMachineIdentifier(dataRepresentation: ecidData),
-              let modelData = config.hardwareModel, let model = VZMacHardwareModel(dataRepresentation: modelData) else {
-            throw VMError.badConfig("unreadable machine identity")
-        }
-        guard model.isSupported else { throw VMError.unsupported("this Mac's macOS cannot run this VM: update macOS") }
-
-        let platform = VZMacPlatformConfiguration()
-        platform.machineIdentifier = ecid
-        platform.hardwareModel = model
-        platform.auxiliaryStorage = VZMacAuxiliaryStorage(url: dir.nvram)
-
         let c = VZVirtualMachineConfiguration()
-        c.bootLoader = VZMacOSBootLoader()
-        c.platform = platform
+        if config.isLinux {
+            // Linux boots from the disk's EFI partition; nvram.bin is the EFI variable store. The devices
+            // are the ones Tart gives Linux VMs, so Cirrus Labs' Linux images boot as they do there.
+            let loader = VZEFIBootLoader()
+            loader.variableStore = VZEFIVariableStore(url: dir.nvram)
+            c.bootLoader = loader
+            c.platform = VZGenericPlatformConfiguration()
+            let graphics = VZVirtioGraphicsDeviceConfiguration()
+            graphics.scanouts = [VZVirtioGraphicsScanoutConfiguration(widthInPixels: config.displayWidth,
+                                                                      heightInPixels: config.displayHeight)]
+            c.graphicsDevices = [graphics]
+            c.keyboards = [VZUSBKeyboardConfiguration()]
+            c.pointingDevices = [VZUSBScreenCoordinatePointingDeviceConfiguration()]
+        } else {
+            guard let ecidData = config.ecid, let ecid = VZMacMachineIdentifier(dataRepresentation: ecidData),
+                  let modelData = config.hardwareModel, let model = VZMacHardwareModel(dataRepresentation: modelData) else {
+                throw VMError.badConfig("unreadable machine identity")
+            }
+            guard model.isSupported else { throw VMError.unsupported("this Mac's macOS cannot run this VM: update macOS") }
+
+            let platform = VZMacPlatformConfiguration()
+            platform.machineIdentifier = ecid
+            platform.hardwareModel = model
+            platform.auxiliaryStorage = VZMacAuxiliaryStorage(url: dir.nvram)
+            c.bootLoader = VZMacOSBootLoader()
+            c.platform = platform
+
+            let graphics = VZMacGraphicsDeviceConfiguration()
+            graphics.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: config.displayWidth,
+                                                                   heightInPixels: config.displayHeight, pixelsPerInch: 72)]
+            c.graphicsDevices = [graphics]
+            c.keyboards = [VZMacKeyboardConfiguration()]
+            c.pointingDevices = [VZMacTrackpadConfiguration()]
+        }
         c.cpuCount = config.cpuCount
         c.memorySize = config.memorySize
-
-        let graphics = VZMacGraphicsDeviceConfiguration()
-        graphics.displays = [VZMacGraphicsDisplayConfiguration(widthInPixels: config.displayWidth,
-                                                               heightInPixels: config.displayHeight, pixelsPerInch: 72)]
-        c.graphicsDevices = [graphics]
-        c.keyboards = [VZMacKeyboardConfiguration()]
-        c.pointingDevices = [VZMacTrackpadConfiguration()]
 
         let network = VZVirtioNetworkDeviceConfiguration()
         network.attachment = VZNATNetworkDeviceAttachment()

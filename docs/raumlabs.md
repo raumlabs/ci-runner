@@ -10,6 +10,19 @@ raumlabs 조직의 라벨은 `raum-mac`이에요(기본값 `ci-runner`가 아니
 runs-on: [self-hosted, raum-mac]
 ```
 
+Linux 작업의 라벨은 `raum-linux`예요(설정 › Linux › 워크플로 라벨). Linux 작업은 라벨을 직접 쓰지 않고 레포 변수 `LINUX_RUNNER`를 봐요. 변수가 없으면 GitHub 러너(`ubuntu-latest`)로 돌아요.
+
+```yaml
+runs-on: ${{ fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') }}
+```
+
+변수 값은 `["self-hosted","raum-linux"]`예요. Mac이 한동안 꺼져 있을 거면 변수를 지워서 GitHub 러너로 돌려요. 다시 켜면 다시 설정해요.
+
+```sh
+for r in pensiv interviewmind talely typerail castie pensiv2; do gh variable delete LINUX_RUNNER -R raumlabs/$r; done
+for r in pensiv interviewmind talely typerail castie pensiv2; do gh variable set LINUX_RUNNER -R raumlabs/$r --body '["self-hosted","raum-linux"]'; done
+```
+
 ## 이 러너를 쓰는 작업
 
 2026-12-20, 각 레포의 develop 기준이에요.
@@ -22,6 +35,8 @@ runs-on: [self-hosted, raum-mac]
 | interviewmind | `.github/workflows/release-desktop-dev.yml` | Mac 데스크톱 dev 빌드·서명·공증 (`desktop-v*-dev` 태그) |
 | interviewmind | `.github/workflows/release-desktop-mac.yml` | Mac 데스크톱 배포 |
 | pensiv | `.github/workflows/app-publish-mac@dev.yml`, `app-publish-mac@prod.yml` | Mac 데스크톱 빌드·서명·공증·배포 |
+
+Linux 작업은 2026-12-22부터예요(RAUM-111). 위 레포들과 castie, pensiv2의 `ubuntu-latest` 작업 전부(CI, 테스트, dev·prod 배포, 릴리스의 Linux 단계)가 `LINUX_RUNNER`를 봐요. 자체 러너에서는 Actions 캐시를 건너뛰어요. 이 Mac에서 받으면 0.5MB/s로 느리다가 멈췄고, 레지스트리에서 바로 설치하는 게 더 빨랐어요. talely `server-tests.yml`만 GitHub 러너에 남아요. Postgres 서비스 컨테이너가 Docker를 써야 하는데, VM에는 Docker가 없어요.
 
 러너 그룹은 조직 › Settings › Actions › Runner groups › Default예요. Repository access는 All repositories이고, 공개 레포는 막혀 있어요.
 

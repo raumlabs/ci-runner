@@ -33,11 +33,28 @@ public enum Ops {
         }
     }
 
-    public static func set(_ dir: VMDir, cpu: Int?, memoryMB: Int?) throws {
+    /// Changes a VM's CPU count and memory, and grows its disk to `diskGB` (10^9 bytes). The disk only
+    /// grows, while the VM is off: the guest then has to grow its partition and file system into the room
+    /// (prepare-image.sh does this for the Linux image). The file stays sparse, so the room costs nothing
+    /// until the guest writes to it.
+    public static func set(_ dir: VMDir, cpu: Int?, memoryMB: Int?, diskGB: Int? = nil) throws {
         guard dir.exists else { throw VMError.missing(dir.name) }
         var config = try dir.readConfig()
         if let cpu { try config.setCPU(cpu) }
         if let memoryMB { try config.setMemory(megabytes: memoryMB) }
+        if let diskGB {
+            if dir.runningPID != nil { throw VMError.running(dir.name) }
+            let size = UInt64(diskGB) * 1_000_000_000
+            let current = (try FileManager.default.attributesOfItem(atPath: dir.disk.path)[.size] as? NSNumber)?.uint64Value ?? 0
+            guard size >= current else {
+                throw VMError.badConfig("the disk is \(current / 1_000_000_000) GB and can only grow, not shrink to \(diskGB) GB")
+            }
+            if size > current {
+                let handle = try FileHandle(forWritingTo: dir.disk)
+                defer { try? handle.close() }
+                try handle.truncate(atOffset: size)
+            }
+        }
         try config.write(to: dir.config)
     }
 

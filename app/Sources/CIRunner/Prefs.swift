@@ -25,6 +25,10 @@ enum Prefs {
     static let tokenOwner = "tokenOwner"      // the account the stored token was checked against
     static let keychainService = "keychainService"
     static let keychainAccount = "keychainAccount"
+    static let linuxEnabled = "linuxEnabled"      // also run Linux jobs, in arm64 Ubuntu VMs
+    static let linuxSlots = "linuxSlots"
+    static let linuxVMSize = "linuxVMSize"        // "cores,megabytes"
+    static let linuxLabel = "linuxLabel"          // runs-on: [self-hosted, <linuxLabel>]
 
     static func register() {
         UserDefaults.standard.register(defaults: [
@@ -34,15 +38,18 @@ enum Prefs {
             hiddenItems: [String](), openAtLogin: true, language: "system",
             owner: "", ownerKind: "org", label: "ci-runner", tokenOwner: "",
             keychainService: "ci-runner", keychainAccount: "github",
+            linuxEnabled: false, linuxSlots: 1, linuxVMSize: "4,8192", linuxLabel: "ci-runner-linux",
         ])
     }
 
     static var d: UserDefaults { .standard }
     static var ownerName: String { d.string(forKey: owner) ?? "" }
     static var isOrganization: Bool { d.string(forKey: ownerKind) != "user" }
-    static var labelName: String {
-        let l = (d.string(forKey: label) ?? "").filter { $0.isLetter || $0.isNumber || "-_.".contains($0) }
-        return l.isEmpty ? "ci-runner" : l
+    static var labelName: String { cleanLabel(d.string(forKey: label), or: "ci-runner") }
+    static var linuxLabelName: String { cleanLabel(d.string(forKey: linuxLabel), or: "ci-runner-linux") }
+    static func cleanLabel(_ text: String?, or fallback: String) -> String {
+        let l = (text ?? "").filter { $0.isLetter || $0.isNumber || "-_.".contains($0) }
+        return l.isEmpty ? fallback : l
     }
 
     /// A Mac set up before accounts could be chosen ran for raumlabs, with the label raum-mac and the
@@ -75,9 +82,11 @@ enum Prefs {
         d.set(Array(h).sorted(), forKey: hiddenItems)
     }
 
-    static var vm: (cpu: Int, memoryMB: Int) {
-        let parts = (d.string(forKey: vmSize) ?? "8,16384").split(separator: ",").compactMap { Int($0) }
-        return parts.count == 2 ? (parts[0], parts[1]) : (8, 16384)
+    static var vm: (cpu: Int, memoryMB: Int) { size(d.string(forKey: vmSize), or: (8, 16384)) }
+    static var linuxVM: (cpu: Int, memoryMB: Int) { size(d.string(forKey: linuxVMSize), or: (4, 8192)) }
+    static func size(_ text: String?, or fallback: (Int, Int)) -> (cpu: Int, memoryMB: Int) {
+        let parts = (text ?? "").split(separator: ",").compactMap { Int($0) }
+        return parts.count == 2 ? (parts[0], parts[1]) : fallback
     }
 }
 

@@ -44,6 +44,10 @@ state_written=""
 
 init_slot() {
   slot=$1
+  # Linux slots are linux-1, linux-2, …, so their VMs, runners and state never meet a macOS slot's.
+  if [ "$GUEST" = linux ]; then
+    case "$slot" in linux-*) ;; *) slot="linux-$slot" ;; esac
+  fi
   prefix="$NAME_PREFIX-$slot-"
   label=$LABEL
   state_file="$LOG_DIR/slot-$slot.state.json"
@@ -326,7 +330,7 @@ run_one_job() {
 
   log "$vm started for a waiting job (runner $runner_id)"
   write_state running
-  # The runner starts with the image's login PATH (.path, Homebrew first) and .env, as jobs then get
+  # The runner starts with the image's login PATH (.path; on macOS, Homebrew first) and .env, as jobs then get
   # them: over SSH it would otherwise start with the system's bare PATH.
   # shellcheck disable=SC2016 # $j and the rest are expanded in the VM
   printf '%s' "$reply" | jq -r .encoded_jit_config |
