@@ -508,6 +508,13 @@ test_run_one_job_writes_the_state_and_the_job_record() {
   equals "$job_repo" ""
 }
 
+test_a_finished_job_leaves_the_slot_watching_not_running() {
+  load_loop
+  jit_reply
+  run_one_job >/dev/null
+  jq -e '.state == "watching" and .vm == ""' "$LOG_DIR/slot-1.state.json" >/dev/null || fail "state after the job: $(cat "$LOG_DIR/slot-1.state.json")"
+}
+
 test_a_failed_job_is_recorded_as_failed_though_the_runner_exits_0() {
   load_loop
   jit_reply

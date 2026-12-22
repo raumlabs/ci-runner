@@ -384,6 +384,9 @@ run_one_job() {
   job_url=""
   job_run=""
   job_name=""
+  # The VM is gone: the app may now apply changed settings, which wait for no slot to hold a VM. Left
+  # at "running", the state stayed so through a run of back-to-back jobs.
+  write_state watching
   # A runner that could not run at all (a broken image, say) would otherwise be followed at once by
   # the next VM for the same waiting job, over and over.
   # (A runner let go because another one took the job did not fail.)

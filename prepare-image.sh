@@ -84,6 +84,8 @@ provision_linux() {
 # is here too: Node.js (the current LTS; pnpm/action-setup runs before actions/setup-node and needs a
 # node), with `npm install -g` open to the admin user as there, GitHub CLI (gh) and Rust (rustup). And
 # /home/runner, GitHub's runner's home that workflows write into by name, is there for admin to write in.
+# A 4 GB swap file, as GitHub's Ubuntu runners have: without it a workspace's parallel typechecks ran the
+# 8 GB VM out of memory and the kernel killed them (typerail's CI, 2026-12-22).
 "$CIVM" exec -i "$building" /bin/bash -s <<'VM'
 set -euo pipefail
 sudo -n growpart /dev/vda 1 || true
@@ -113,6 +115,10 @@ sudo -n -E apt-get install -yq gh
 sudo -n apt-get clean
 curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain stable
 sudo -n install -d -o "$(id -un)" -g "$(id -gn)" /home/runner
+sudo -n fallocate -l 4G /swapfile
+sudo -n chmod 600 /swapfile
+sudo -n mkswap /swapfile >/dev/null
+echo '/swapfile none swap sw 0 0' | sudo -n tee -a /etc/fstab >/dev/null
 printf 'LANG=C.UTF-8\n' > ~/actions-runner/.env
 bash -lc 'printf "%s\n" "$PATH"' > ~/actions-runner/.path
 VM
@@ -139,6 +145,7 @@ echo "runner $(~/actions-runner/bin/Runner.Listener --version), $PRETTY_NAME, $(
 PATH="$(cat ~/actions-runner/.path)"
 for tool in git jq curl unzip python3 make gcc node npm gh rustup cargo; do command -v "$tool" >/dev/null; done
 [ -w "$(npm prefix -g)/lib/node_modules" ] && [ -w /home/runner ]
+swapon --show=NAME --noheadings | grep -qx /swapfile
 echo "node $(node --version), $(gh --version | head -1), $(cargo --version)"
 ! systemctl is-enabled --quiet apt-daily.timer 2>/dev/null
 grep -q '^LANG=' ~/actions-runner/.env

@@ -102,7 +102,7 @@ jobs:
     runs-on: [self-hosted, ci-runner-linux]
 ```
 
-Each Linux job runs in a new VM with 4 cores and 8 GB of memory (adjustable), the user `admin` with passwordless `sudo`, and a 64 GB disk. The VM has Ubuntu 24.04, Node.js (the LTS release current when the image was built, with `npm install -g` allowed), GitHub CLI (`gh`), Rust (`rustup`), git, curl, jq, zip, Python 3 and the build tools (`build-essential`). `/home/runner`, the home of GitHub's runner user that some workflows write to by name, exists and is writable. Actions such as `actions/setup-node` and `pnpm/action-setup` install their tools for arm64 as they run. Docker isn't installed, so `services:` and container jobs stay on GitHub's runners.
+Each Linux job runs in a new VM with 4 cores and 8 GB of memory (adjustable) plus 4 GB of swap as on GitHub's runners, the user `admin` with passwordless `sudo`, and a 64 GB disk. The VM has Ubuntu 24.04, Node.js (the LTS release current when the image was built, with `npm install -g` allowed), GitHub CLI (`gh`), Rust (`rustup`), git, curl, jq, zip, Python 3 and the build tools (`build-essential`). `/home/runner`, the home of GitHub's runner user that some workflows write to by name, exists and is writable. Actions such as `actions/setup-node` and `pnpm/action-setup` install their tools for arm64 as they run. Docker isn't installed, so `services:` and container jobs stay on GitHub's runners.
 
 The VMs are arm64, while GitHub's `ubuntu-latest` is x64. Most Node, Python and Go jobs run unchanged; a job that downloads x64-only binaries doesn't. Linux slots are separate from the macOS slots, and Linux VMs have no limit of two at a time.
 
