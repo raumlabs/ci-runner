@@ -64,8 +64,13 @@ public final class Machine: NSObject, VZVirtualMachineDelegate {
         network.macAddress = mac
         c.networkDevices = [network]
 
+        // A Linux guest's disk is cached by the host and flushed with fsync: with the automatic mode, heavy
+        // writes while the Mac was short of memory came back corrupted (programs died of SIGILL, ext4 went
+        // read-only; two VMs at once on 2026-12-22), the Virtualization bug Lima, UTM and vfkit work around
+        // the same way. macOS guests keep the mode they have run with.
         let disk = try VZDiskImageStorageDeviceAttachment(url: dir.disk, readOnly: false,
-                                                          cachingMode: .automatic, synchronizationMode: .full)
+                                                          cachingMode: config.isLinux ? .cached : .automatic,
+                                                          synchronizationMode: config.isLinux ? .fsync : .full)
         c.storageDevices = [VZVirtioBlockDeviceConfiguration(attachment: disk)]
         c.entropyDevices = [VZVirtioEntropyDeviceConfiguration()]
         c.socketDevices = [VZVirtioSocketDeviceConfiguration()]

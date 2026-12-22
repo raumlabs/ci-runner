@@ -82,7 +82,9 @@ provision_linux() {
 # GitHub's Ubuntu runners have and jobs commonly expect; the runner's own dependencies come from its
 # installdependencies.sh. What GitHub's Ubuntu runners have and workflows use without installing it
 # is here too: Node.js (the current LTS; pnpm/action-setup runs before actions/setup-node and needs a
-# node), with `npm install -g` open to the admin user as there, GitHub CLI (gh) and Rust (rustup). And
+# node), with `npm install -g` open to the admin user as there, GitHub CLI (gh), Rust (rustup), and
+# Docker with Compose and Buildx, for `services:` containers and testcontainers (admin is in the docker
+# group, as GitHub's runner user is). And
 # /home/runner, GitHub's runner's home that workflows write into by name, is there for admin to write in.
 # A 4 GB swap file, as GitHub's Ubuntu runners have: without it a workspace's parallel typechecks ran the
 # 8 GB VM out of memory and the kernel killed them (typerail's CI, 2026-12-22).
@@ -111,7 +113,9 @@ curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg |
 echo "deb [arch=arm64 signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" |
   sudo -n tee /etc/apt/sources.list.d/github-cli.list >/dev/null
 sudo -n -E apt-get update -q
-sudo -n -E apt-get install -yq gh
+sudo -n -E apt-get install -yq gh docker.io docker-buildx docker-compose-v2
+sudo -n usermod -aG docker "$(id -un)"
+sudo -n systemctl enable docker.service containerd.service >/dev/null 2>&1
 sudo -n apt-get clean
 curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain stable
 sudo -n install -d -o "$(id -un)" -g "$(id -gn)" /home/runner
@@ -146,6 +150,8 @@ PATH="$(cat ~/actions-runner/.path)"
 for tool in git jq curl unzip python3 make gcc node npm gh rustup cargo; do command -v "$tool" >/dev/null; done
 [ -w "$(npm prefix -g)/lib/node_modules" ] && [ -w /home/runner ]
 swapon --show=NAME --noheadings | grep -qx /swapfile
+docker info --format '{{.ServerVersion}}' >/dev/null
+echo "docker $(docker version --format '{{.Server.Version}}'), $(docker compose version --short) compose"
 echo "node $(node --version), $(gh --version | head -1), $(cargo --version)"
 ! systemctl is-enabled --quiet apt-daily.timer 2>/dev/null
 grep -q '^LANG=' ~/actions-runner/.env
