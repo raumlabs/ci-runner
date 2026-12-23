@@ -56,7 +56,7 @@ Linux 작업은 2026-12-22부터예요(RAUM-111). 위 레포들과 castie, pensi
   SIGN_IDENTITY="Developer ID Application: Raum Labs Inc (29G58K327S)" ./build.sh --release
   ```
 
-- 공증: notarytool 키체인 프로필 `ci-runner-notary`. Eric의 MacBook에는 App Store Connect API 키 "ci-runner notarize"(Developer 권한, Key ID 7X95KPPAVL)로 만들어 뒀어요. 다른 Mac에서는 키를 새로 만들어 README의 Releasing 방법대로 한 번 넣어요.
+- 공증: notarytool 키체인 프로필 `ci-runner-notary`. Raum Labs 팀의 공증용 App Store Connect API 키로 만들어요. 2026-12-22에 이 MacBook의 프로필이 사라져 있어서 다시 만들었어요. 키가 어디 있는지는 RAUM-111에 적어 뒀어요. 다른 Mac에서는 README의 Releasing 방법대로 한 번 만들어요.
 - 코드와 배포 파일 모두 공개 레포 [raumlabs/ci-runner](https://github.com/raumlabs/ci-runner)에 있어요(MIT). 1.1.0까지 쓰던 릴리스 전용 레포 raumlabs/ci-runner-releases는 1.1.0을 1.1.1로 넘기는 데까지만 쓰고 지워요(RAUM-110).
 
 ## 러너 확인
