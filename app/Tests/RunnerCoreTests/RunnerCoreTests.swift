@@ -132,7 +132,7 @@ final class MenuModelTests: XCTestCase {
         let on = Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot], now: now)
         let (bar, e) = MenuModel.build(on)
         XCTAssertEqual(bar, .idle)
-        XCTAssertEqual(value(e, "ci-state"), .text("레포 6개"))
+        XCTAssertEqual(value(e, "ci-state"), .pending("레포 6개"))
         let off = Snapshot(setup: ready, runnerEnabled: false, runnerAlive: false, now: now)
         let (offBar, offEntries) = MenuModel.build(off)
         XCTAssertEqual(offBar, .off)
@@ -148,7 +148,7 @@ final class MenuModelTests: XCTestCase {
         }
         XCTAssertEqual(titles(e).filter { $0 == "typerail · iOS" }.count, 3)
         XCTAssertTrue(titles(e).contains("# 최근 작업"))
-        XCTAssertEqual(value(e, "recent-0"), .attention("7분 32초"))
+        XCTAssertEqual(value(e, "recent-0"), .error("7분 32초"))
         XCTAssertEqual(value(e, "recent-1"), .text("7분 32초"))
     }
 
@@ -159,8 +159,8 @@ final class MenuModelTests: XCTestCase {
         let failed = JobRecord(repo: "interviewmind", workflow: "Release desktop (dev)", url: url, started: t - 2217, ended: t - 100, exit: 0, result: "failed")
         let s = Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot], recent: [failed], now: now)
         let (bar, e) = MenuModel.build(s)
-        XCTAssertEqual(bar, .attention)
-        XCTAssertEqual(value(e, "failed"), .attention("35분 17초"))
+        XCTAssertEqual(bar, .error)
+        XCTAssertEqual(value(e, "failed"), .error("35분 17초"))
         // Its own section: the header, the job, then what can be done about it, apart from the runner's rows.
         let t0 = titles(e)
         let at = t0.firstIndex(of: "# 실패한 작업")!
@@ -172,14 +172,14 @@ final class MenuModelTests: XCTestCase {
             return nil
         }.first
         XCTAssertEqual(retry, .rerun(repo: "interviewmind", runID: 50553833858, url: url))
-        XCTAssertEqual(value(e, "recent-0"), .attention("35분 17초"))
+        XCTAssertEqual(value(e, "recent-0"), .error("35분 17초"))
 
         var retried = s; retried.retried = [url]
         XCTAssertNil(value(MenuModel.build(retried).entries, "failed"))
         // Another repo passing afterwards leaves it shown; the same workflow passing clears it.
         let other = JobRecord(repo: "ci-runner", workflow: "Runner check", started: t - 80, ended: t - 50, exit: 0, result: "succeeded")
         XCTAssertEqual(value(MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot],
-                                                      recent: [other, failed], now: now)).entries, "failed"), .attention("35분 17초"))
+                                                      recent: [other, failed], now: now)).entries, "failed"), .error("35분 17초"))
         let passed = JobRecord(repo: "interviewmind", workflow: "Release desktop (dev)", url: url, started: t - 40, ended: t - 10, exit: 0, result: "succeeded")
         XCTAssertNil(value(MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot],
                                                     recent: [passed, other, failed], now: now)).entries, "failed"))
@@ -234,7 +234,7 @@ final class MenuModelTests: XCTestCase {
         let busy = SlotState(slot: "1", state: "running", pid: 1, since: 0, repos: 6)
         let (_, during) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [busy],
                                                    update: offer, now: now))
-        XCTAssertEqual(value(during, "update"), .text("작업이 끝나면"))
+        XCTAssertEqual(value(during, "update"), .pending("작업이 끝나면"))
         // An app that can't replace itself links to the release instead.
         let manual = UpdateOffer(version: "1.2.0", installsItself: false, page: "https://example.com/r")
         let (_, m) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [idle],
@@ -249,18 +249,19 @@ final class MenuModelTests: XCTestCase {
         let slot = SlotState(slot: "1", state: "paused", message: "busy-memory", pid: 1, since: 0, repos: 6)
         let (bar, e) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot], now: now))
         XCTAssertEqual(bar, .idle)
-        XCTAssertEqual(value(e, "ci-state"), .text("메모리가 모자라요"))
+        XCTAssertEqual(value(e, "ci-state"), .pending("메모리가 모자라요"))
         XCTAssertTrue(titles(e).contains("쉬는 중"))
         // One slot still taking jobs: the Mac is waiting for jobs, not resting.
         let other = SlotState(slot: "2", state: "watching", pid: 2, since: 0, repos: 6)
         let (_, both) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot, other], now: now))
-        XCTAssertEqual(value(both, "ci-state"), .text("레포 6개"))
+        XCTAssertEqual(value(both, "ci-state"), .pending("레포 6개"))
     }
 
     func testRunnerProblem() {
         let slot = SlotState(slot: "1", state: "error", message: "no-repos", pid: 1, since: 0)
         let (bar, e) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [slot], now: now))
-        XCTAssertEqual(bar, .attention)
+        XCTAssertEqual(bar, .error)
+        XCTAssertEqual(value(e, "ci-state"), .error(""))
         XCTAssertTrue(titles(e).contains("GitHub에 닿지 않아요"))
     }
 
@@ -275,7 +276,13 @@ final class MenuModelTests: XCTestCase {
         let (_, e) = MenuModel.build(s)
         XCTAssertTrue(titles(e).contains("# 이미지 받기"))
         XCTAssertEqual(value(e, "pull-headline"), .ring(0.5, "50%"))
-        XCTAssertEqual(value(e, "vm"), .text("1 / 2"))
+        XCTAssertEqual(value(e, "vm"), .text("1 / 1"))
+        // Counted against the slots that run, macOS and Linux together.
+        let linux = SlotState(slot: "linux-1", state: "running", pid: 2, since: now.timeIntervalSince1970)
+        let mac = SlotState(slot: "1", state: "watching", pid: 3, since: now.timeIntervalSince1970)
+        let (_, both) = MenuModel.build(Snapshot(setup: ready, runnerEnabled: true, runnerAlive: true, slots: [mac, linux, busy],
+                                                 usage: usage, now: now))
+        XCTAssertEqual(value(both, "vm"), .text("2 / 3"))
         XCTAssertEqual(value(e, "power"), .text("82% 충전 중"))
         if case .meter(_, let text, let warn) = value(e, "memory") {
             XCTAssertEqual(text, "52 / 64 GB"); XCTAssertTrue(warn)

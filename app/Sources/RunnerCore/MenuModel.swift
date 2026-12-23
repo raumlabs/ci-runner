@@ -74,7 +74,8 @@ public enum RowValue: Equatable, Sendable {
     case ring(Double, String)              // a progress ring, then the text
     case meter(Double, String, warn: Bool) // the text, then an 8-step level meter
     case check
-    case attention(String)                 // an orange dot, then the text
+    case error(String)                     // a red dot, then the text: something failed
+    case pending(String)                   // an orange dot, then the text: waiting
 }
 
 public enum MenuAction: Equatable, Sendable {
@@ -100,7 +101,8 @@ public enum BarIcon: Equatable, Sendable {
     case idle                              // a dot
     case running(String?)                  // the spinner, and the time if asked for
     case progress(Double, String)          // a ring and the percent
-    case attention                         // the dot and an orange mark
+    case attention                         // the cat and an orange mark: waiting on the person
+    case error                             // the cat and a red mark: something failed
     case off                               // a hollow dot: the runner is turned off
 }
 
@@ -127,7 +129,8 @@ public enum MenuModel {
             }
         }
         if !s.hidden.contains("mac"), let u = s.usage {
-            sections.append(macSection(u, vms: s.slots.filter(\.holdsVM).count))
+            // Out of the slots this Mac runs (macOS and Linux together), or macOS's two when none runs yet.
+            sections.append(macSection(u, vms: s.slots.filter(\.holdsVM).count, of: s.slots.isEmpty ? maxVMs : s.slots.count))
         }
 
         var entries: [MenuEntry] = []
@@ -141,7 +144,7 @@ public enum MenuModel {
                 // It installs when no job is running; until then the row says it waits for the job.
                 let busy = s.slots.contains(where: \.holdsVM)
                 entries.append(.item(id: "update", title: L.installUpdate(offer.version),
-                                     value: busy ? .text(L.afterTheJob) : nil, action: .installUpdate))
+                                     value: busy ? .pending(L.afterTheJob) : nil, action: .installUpdate))
             } else {
                 entries.append(.item(id: "update", title: L.getVersion(offer.version),
                                      action: offer.page.isEmpty ? nil : .open(offer.page)))
@@ -174,22 +177,22 @@ public enum MenuModel {
             let first = active[0]
             bar = .running(s.elapsedInBar ? Format.elapsed(s.now.timeIntervalSince1970 - first.since) : nil)
         } else if let failing = s.slots.first(where: { $0.state == "error" }) {
-            e.append(.item(id: "ci-state", title: problem(failing.message), value: .attention("")))
-            bar = .attention
+            e.append(.item(id: "ci-state", title: problem(failing.message), value: .error("")))
+            bar = .error
         } else if let resting = s.slots.first(where: { $0.state == "backoff" }) {
             let left = max(0, resting.until - s.now.timeIntervalSince1970)
-            e.append(.item(id: "ci-state", title: L.retryingSoon, value: .attention(Format.elapsed(left))))
+            e.append(.item(id: "ci-state", title: L.retryingSoon, value: .pending(Format.elapsed(left))))
             bar = .attention
         } else if !s.slots.isEmpty, s.slots.allSatisfy({ $0.state == "paused" }) {
             // Not taking jobs for now (no room, on battery, in use): another Mac on the account takes them.
-            e.append(.item(id: "ci-state", title: L.paused, value: .text(L.pauseReason(s.slots[0].message))))
+            e.append(.item(id: "ci-state", title: L.paused, value: .pending(L.pauseReason(s.slots[0].message))))
         } else if !s.runnerAlive || s.slots.isEmpty {
             e.append(.item(id: "ci-state", title: L.startingRunner, value: .spinner("")))
         } else {
             let repos = s.slots.map(\.repos).max() ?? 0
-            e.append(.item(id: "ci-state", title: L.waitingForJobs, value: .text(repos > 0 ? L.repos(repos) : "")))
+            e.append(.item(id: "ci-state", title: L.waitingForJobs, value: .pending(repos > 0 ? L.repos(repos) : "")))
         }
-        if lastFailure(s) != nil, bar == .idle { bar = .attention }
+        if lastFailure(s) != nil, bar == .idle || bar == .attention { bar = .error }
         e.append(.item(id: "ci-toggle", title: L.turnRunnerOff, action: .stopRunner))
         return (e, bar)
     }
@@ -201,8 +204,8 @@ public enum MenuModel {
         switch setup.image {
         case .ready: e.append(.item(id: "image", title: L.runnerImage, value: .check))
         case .missing: e.append(.item(id: "image", title: L.getRunnerImage, action: .buildImage))
-        case .noSpace: e.append(.item(id: "image", title: L.getRunnerImage, value: .attention(L.notEnoughSpace)))
-        case .failed: e.append(.item(id: "image", title: L.getRunnerImage, value: .attention(L.tryAgain), action: .buildImage))
+        case .noSpace: e.append(.item(id: "image", title: L.getRunnerImage, value: .error(L.notEnoughSpace)))
+        case .failed: e.append(.item(id: "image", title: L.getRunnerImage, value: .error(L.tryAgain), action: .buildImage))
         case .building:
             e.append(.item(id: "image", title: L.buildingRunnerImage, value: .spinner("")))
             bar = .running(nil)
@@ -227,7 +230,7 @@ public enum MenuModel {
                 e.append(.item(id: "token-page", title: L.openTokenPage, action: .openTokenPage))
             }
         }
-        e.append(.item(id: "runner", title: L.turnRunnerOn, value: .text(L.waiting)))
+        e.append(.item(id: "runner", title: L.turnRunnerOn, value: .pending(L.waiting)))
         return (e, bar)
     }
 
@@ -236,7 +239,7 @@ public enum MenuModel {
     static func failureSection(_ job: JobRecord) -> [MenuEntry] {
         let took = Format.duration(job.ended - job.started)
         var e: [MenuEntry] = [.header(L.failedJob),
-                              .item(id: "failed", title: job.title, value: .attention(took),
+                              .item(id: "failed", title: job.title, value: .error(took),
                                     action: job.url.isEmpty ? nil : .open(job.url))]
         if let run = job.runID {
             e.append(.item(id: "failed-retry", title: L.tryAgain, action: .rerun(repo: job.repo, runID: run, url: job.url)))
@@ -260,7 +263,7 @@ public enum MenuModel {
     static func recentSection(_ s: Snapshot) -> [MenuEntry] {
         [.header(L.recentJobs)] + s.recent.prefix(3).enumerated().map { i, r in
             let took = Format.duration(r.ended - r.started)
-            return .item(id: "recent-\(i)", title: r.title, value: r.failed ? .attention(took) : .text(took),
+            return .item(id: "recent-\(i)", title: r.title, value: r.failed ? .error(took) : .text(took),
                          action: r.url.isEmpty ? nil : .open(r.url))
         }
     }
@@ -270,7 +273,7 @@ public enum MenuModel {
         var value: RowValue?
         if let f = st.progress { value = .ring(f, st.value ?? Format.percent(f)) }
         else if st.state == "running" { value = .spinner(st.value ?? "") }
-        else if st.state == "warning" { value = .attention(st.value ?? "") }
+        else if st.state == "warning" { value = .pending(st.value ?? "") }
         else if let v = st.value { value = .text(v) }
         var e: [MenuEntry] = [.header(st.title), .item(id: "\(p.id)-headline", title: st.headline, value: value)]
         for (i, a) in (st.actions ?? []).enumerated() {
@@ -280,7 +283,7 @@ public enum MenuModel {
         return e
     }
 
-    static func macSection(_ u: Usage, vms: Int) -> [MenuEntry] {
+    static func macSection(_ u: Usage, vms: Int, of slots: Int) -> [MenuEntry] {
         let mem = u.memoryTotal == 0 ? 0 : Double(u.memoryUsed) / Double(u.memoryTotal)
         let disk = u.diskTotal == 0 ? 0 : 1 - Double(u.diskFree) / Double(u.diskTotal)
         let power: String
@@ -290,7 +293,7 @@ public enum MenuModel {
             .item(id: "cpu", title: "CPU", value: .meter(u.cpu, Format.percent(u.cpu), warn: u.cpu > 0.85), action: .activityMonitor),
             .item(id: "memory", title: L.memory, value: .meter(mem, Format.memory(used: u.memoryUsed, total: u.memoryTotal), warn: mem > 0.8), action: .activityMonitor),
             .item(id: "disk", title: L.disk, value: .meter(disk, Format.diskFree(u.diskFree), warn: u.diskFree < 100_000_000_000), action: .activityMonitor),
-            .item(id: "vm", title: "VM", value: .text("\(vms) / \(maxVMs)"), action: .activityMonitor),
+            .item(id: "vm", title: "VM", value: .text("\(vms) / \(slots)"), action: .activityMonitor),
             .item(id: "network", title: L.network, value: .text(Format.network(down: u.down, up: u.up)), action: .activityMonitor),
             .item(id: "power", title: L.power, value: .text(power), action: .activityMonitor),
         ]

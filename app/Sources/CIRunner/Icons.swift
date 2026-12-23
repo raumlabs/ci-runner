@@ -18,14 +18,14 @@ enum Icons {
         return image
     }
 
-    /// The cat with an orange mark: something needs a look. Not a template, so the cat is drawn in the
-    /// menu bar's label colour at draw time.
-    static func attention() -> NSImage {
+    /// The cat with a mark: orange when something waits on the person, red when something failed. Not a
+    /// template, so the cat is drawn in the menu bar's label colour at draw time.
+    static func attention(_ mark: NSColor = .systemOrange) -> NSImage {
         let size = NSSize(width: barSize.width + 4, height: barSize.height)
         let image = NSImage(size: size, flipped: false) { rect in
             NSColor.labelColor.setFill()
             CatShape.path(in: NSRect(x: 0.5, y: 0.5, width: barSize.width - 1, height: barSize.height - 1)).fill()
-            NSColor.systemOrange.setFill()
+            mark.setFill()
             NSBezierPath(ovalIn: NSRect(x: rect.maxX - 6, y: rect.maxY - 6, width: 6, height: 6)).fill()
             return true
         }
@@ -106,9 +106,10 @@ enum Icons {
         return NSImage(systemSymbolName: "checkmark", accessibilityDescription: L.done)?.withSymbolConfiguration(cfg) ?? NSImage()
     }
 
-    static func orangeDot() -> NSImage {
+    /// A row's status dot: red for a failure, orange for waiting.
+    static func dot(_ color: NSColor) -> NSImage {
         NSImage(size: NSSize(width: 7, height: 7), flipped: false) { rect in
-            NSColor.systemOrange.setFill()
+            color.setFill()
             NSBezierPath(ovalIn: rect).fill()
             return true
         }

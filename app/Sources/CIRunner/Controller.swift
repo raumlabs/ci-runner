@@ -193,6 +193,25 @@ final class Controller: ObservableObject {
     }
 
     #if DEBUG
+    /// The menu as it is now (this Mac's slots and recent jobs), then three made-up states that show a
+    /// running job, waiting and a failure side by side, for SettingsWindow.snapshot.
+    func menuSnapshots() -> [[MenuEntry]] {
+        let now = Date(), t = now.timeIntervalSince1970
+        func entries(_ slots: [SlotState], _ recent: [JobRecord]) -> [MenuEntry] {
+            MenuModel.build(Snapshot(setup: setup.state, runnerEnabled: true, runnerAlive: true, slots: slots, recent: recent,
+                                     usage: usage.sample(), elapsedInBar: true, hidden: [], now: now)).entries
+        }
+        let failed = JobRecord(repo: "example-app", workflow: "CI", url: "https://example.com/1", started: t - 412, ended: t - 60, exit: 0, result: "failed")
+        let passed = JobRecord(repo: "example-app", workflow: "Deploy (dev)", started: t - 900, ended: t - 640, exit: 0, result: "succeeded")
+        return [
+            entries(runner.states(now: now), runner.recent(limit: 8)),
+            entries([SlotState(slot: "linux-1", state: "running", pid: 1, since: t - 312, repo: "example-app", workflow: "CI", job: "Typecheck")],
+                    [failed, passed]),
+            entries([SlotState(slot: "1", state: "watching", pid: 1, since: t, repos: 6)], [passed]),
+            entries([SlotState(slot: "1", state: "error", message: "no-repos", pid: 1, since: t)], [failed, passed]),
+        ]
+    }
+
     /// What the settings window shows, read once, for SettingsWindow.snapshot (no runner, no menu).
     func prepareForSnapshot() {
         Prefs.register()

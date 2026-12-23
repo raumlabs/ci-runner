@@ -36,7 +36,7 @@ for r in pensiv interviewmind talely typerail castie pensiv2; do gh variable set
 | interviewmind | `.github/workflows/release-desktop-mac.yml` | Mac 데스크톱 배포 |
 | pensiv | `.github/workflows/app-publish-mac@dev.yml`, `app-publish-mac@prod.yml` | Mac 데스크톱 빌드·서명·공증·배포 |
 
-Linux 작업은 2026-12-22부터예요(RAUM-111). 위 레포들과 castie, pensiv2의 `ubuntu-latest` 작업 전부(CI, 테스트, dev·prod 배포, 릴리스의 Linux 단계)가 `LINUX_RUNNER`를 봐요. 자체 러너에서는 Actions 캐시를 건너뛰어요. 이 Mac에서 받으면 0.5MB/s로 느리다가 멈췄고, 레지스트리에서 바로 설치하는 게 더 빨랐어요. talely `server-tests.yml`만 GitHub 러너에 남아요. Postgres 서비스 컨테이너가 Docker를 써야 하는데, VM에는 Docker가 없어요.
+Linux 작업은 2026-12-22부터예요(RAUM-111). 위 레포들과 castie, pensiv2의 `ubuntu-latest` 작업 전부(CI, 테스트, dev·prod 배포, 릴리스의 Linux 단계)가 `LINUX_RUNNER`를 봐요. 자체 러너에서는 Actions 캐시를 건너뛰어요. 이 Mac에서 받으면 0.5MB/s로 느리다가 멈췄고, 레지스트리에서 바로 설치하는 게 더 빨랐어요. talely `server-tests.yml`도 옮겼어요. VM에 Docker가 있어서 Postgres 서비스 컨테이너와 testcontainers가 돌아요. prod 배포 워크플로는 main의 파일을 쓰니까 develop이 main에 머지될 때부터 Mac에서 돌아요.
 
 러너 그룹은 조직 › Settings › Actions › Runner groups › Default예요. Repository access는 All repositories이고, 공개 레포는 막혀 있어요.
 

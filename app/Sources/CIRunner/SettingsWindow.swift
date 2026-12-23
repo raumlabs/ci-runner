@@ -83,6 +83,11 @@ extension SettingsWindow {
                 .write(to: dir.appendingPathComponent("settings-\(i + 1).png"))
         }
         window.orderOut(nil)
+        for (i, entries) in controller.menuSnapshots().enumerated() {
+            let image = StatusMenu.snapshot(entries)
+            guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { continue }
+            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("menu-\(i + 1).png"))
+        }
     }
 }
 #endif
